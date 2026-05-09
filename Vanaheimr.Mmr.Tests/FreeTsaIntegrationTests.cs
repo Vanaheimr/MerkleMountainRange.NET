@@ -1,0 +1,108 @@
+using System.Security.Cryptography;
+using NUnit.Framework;
+using Vanaheimr.Mmr.Signing;
+using Vanaheimr.Mmr.Signing.Ers;
+
+namespace Vanaheimr.Mmr.Tests;
+
+/// <summary>
+/// Integration tests that hit a real public RFC 3161 TSA (freetsa.org).  They are
+/// gated on the "Integration" NUnit category so they are skipped by default.
+///
+/// Run explicitly with:
+///   dotnet test --filter "TestCategory=Integration"
+/// </summary>
+[TestFixture, Category("Integration")]
+public class FreeTsaIntegrationTests
+{
+    private const string FreeTsaUrl = "https://freetsa.org/tsr";
+    private string _dir = string.Empty;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), $"vmmr-freetsa-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_dir);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task Snapshot_Sign_With_FreeTSA_Verify_Locally()
+    {
+        // Sanity: gibt's Internet?
+        try
+        {
+            using var ping = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var r = await ping.GetAsync(FreeTsaUrl, HttpCompletionOption.ResponseHeadersRead);
+            // POST-only endpoint — wir akzeptieren auch 405/501 als "erreichbar".
+        }
+        catch (Exception ex)
+        {
+            Assert.Ignore($"freetsa.org not reachable: {ex.Message}");
+        }
+
+        using var log = SecureLog.Open(_dir);
+        for (int i = 0; i < 25; i++) log.Append($"freetsa-{i}");
+        var snap = log.CurrentSnapshot();
+
+        using var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
+        using var tsa    = new Rfc3161TimestampClient(new Uri(FreeTsaUrl));
+        var snapshotSigner = new SnapshotSigner(signer, tsa);
+        var signed = await snapshotSigner.SignAsync(snap, "vanaheimr-itest");
+
+        Assert.That(signed.Rfc3161Token, Is.Not.Null.And.Not.Empty);
+
+        // Verify ohne Trust-Anchor: Token-Eigensignatur reicht
+        var v = SnapshotVerifier.Verify(signed, signer.ToVerifier());
+        Assert.Multiple(() =>
+        {
+            Assert.That(v.LocalSignatureValid, Is.True, "ECDSA local sig");
+            Assert.That(v.Rfc3161TokenPresent, Is.True, "TSA token present");
+            Assert.That(v.Rfc3161TokenValid,   Is.True, "TSA token self-validates");
+            Assert.That(v.Rfc3161Timestamp,    Is.Not.Null);
+            Assert.That(v.Rfc3161Timestamp!.Value, Is.GreaterThan(DateTimeOffset.UtcNow.AddMinutes(-10)));
+            Assert.That(v.Rfc3161Timestamp.Value,  Is.LessThan(DateTimeOffset.UtcNow.AddMinutes(10)));
+        });
+    }
+
+    [Test, CancelAfter(120_000)]
+    public async Task Ers_Create_Renew_Verify_Against_FreeTSA()
+    {
+        using var log = SecureLog.Open(_dir);
+        for (int i = 0; i < 10; i++) log.Append($"ers-{i}");
+        var snap = log.CurrentSnapshot();
+
+        using var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
+        using var tsa    = new Rfc3161TimestampClient(new Uri(FreeTsaUrl));
+        var snapshotSigner = new SnapshotSigner(signer, tsa);
+        var signed = await snapshotSigner.SignAsync(snap, "ers-itest");
+
+        // 1) ER aus Snapshot promovieren
+        var er = EvidenceRecord.FromSignedSnapshot(signed, HashAlgorithmName.SHA256);
+        Assert.That(er.Chains.Count, Is.EqualTo(1));
+        Assert.That(er.Chains[0].ArchiveTimeStamps.Count, Is.EqualTo(1));
+
+        // 2) Time-Renewal: zweites TSA-Token an dieselbe Chain hängen
+        var renewed = await er.RenewTimestampAsync(tsa);
+        Assert.That(renewed.Chains[^1].ArchiveTimeStamps.Count, Is.EqualTo(2));
+
+        // 3) Verify gegen Original-Daten
+        byte[] originalData = signed.Record.ToCanonicalBytes();
+        bool ok = renewed.Verify(originalData, out var details);
+        Assert.That(ok, Is.True, $"verify failed: {string.Join("; ", details.SelectMany(d => d.Warnings))}");
+        Assert.That(details.Count, Is.EqualTo(2));
+        Assert.That(details.All(d => d.Valid), Is.True);
+
+        // 4) Hash-Renewal: neue Chain mit SHA-512 starten
+        var renewed2 = await renewed.RenewHashAlgorithmAsync(originalData, HashAlgorithmName.SHA512, tsa);
+        Assert.That(renewed2.Chains.Count, Is.EqualTo(2));
+        bool ok2 = renewed2.Verify(originalData, out var details2);
+        Assert.That(ok2, Is.True, $"hash-renewal verify failed: " +
+            string.Join("; ", details2.SelectMany(d => d.Warnings)));
+    }
+}

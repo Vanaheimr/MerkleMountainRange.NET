@@ -8,24 +8,6 @@ Append-only Merkle Mountain Range (MMR) library and CLI for tamper-evident log f
 on **.NET 11** (`net11.0`, `runtime-async=on`) with ECDSA/EdDSA/Post-Quantum signatures,
 RFC 3161 trusted timestamping, and RFC 4998 long-term validation.
 
-## Repository Layout
-
-```text
-MerkleMountainRange.slnx
-├── global.json                        # Pins .NET 11 SDK (11.0.100+)
-├── MerkleMountainRange/               # Core library (NuGet: Vanaheimr.Mmr)
-│   ├── MerkleMountainRange.csproj
-│   ├── Core/                          # MMR, RandomAccess stores, SecureLog, RotatingSecureLog, FrameFormat, ReplayProtectionStore
-│   ├── Async/                         # AsyncSecureLog with watermark FlushBarrier
-│   └── Signing/                       # ECDSA/EdDSA/PQC (native .NET + BouncyCastle), Snapshot signing & verification
-│       └── Ers/                       # RFC 4998 EvidenceRecord (§5.1 / §5.2)
-├── MerkleMountainRange_CLI/           # CLI executable
-│   ├── MerkleMountainRange_CLI.csproj
-│   ├── Program.cs
-│   └── Cli/                           # Subcommands + JSON/ILogger output
-└── MerkleMountainRange_Tests/         # NUnit 5 test suite (unit, CLI, offline ERS, FreeTSA integration)
-```
-
 ## Features
 
 - **MMR Core**: 1-based canonical positions, SHA-256 with 4-tag domain separation
@@ -73,6 +55,19 @@ MerkleMountainRange.slnx
 - **Verifier CLI** with subcommands (`selftest`, `info`, `verify`, `sign`,
   `verify-snapshot`, `keygen`, `ers`), global flags `--json`, `--quiet`, `--verbose`
   accepted anywhere (before or after the subcommand), and consistent exit codes.
+
+
+## Conformance & Interoperability
+
+Cross-implementation binary wire-format compatibility, frozen golden test vectors, 14-algorithm cryptographic cross-verification, RFC 3161 / RFC 4998 ERS interop, OpenSSL CLI checks, and comparative benchmarks are verified continuously in:
+
+- **[Vanaheimr/MMRConformanceTests](https://github.com/Vanaheimr/MMRConformanceTests)** [![Conformance CI](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml)
+
+Sibling implementations tested for byte-for-byte interoperability:
+
+- **TypeScript**: [Vanaheimr/MerkleMountainRange.TS](https://github.com/Vanaheimr/MerkleMountainRange.TS)
+- **Rust**: [Vanaheimr/MerkleMountainRange.RS](https://github.com/Vanaheimr/MerkleMountainRange.RS)
+
 
 ## Build & Run
 
@@ -134,14 +129,3 @@ using var rotating = RotatingSecureLog.Open(
     new RotationPolicy(MaxEntriesPerSegment: 50_000, MaxBytesPerSegment: 32 * 1024 * 1024, MaxRetainedSegments: 12));
 rotating.Append(payload);
 ```
-
-## Conformance & Interoperability
-
-Cross-implementation binary wire-format compatibility, frozen golden test vectors, 14-algorithm cryptographic cross-verification, RFC 3161 / RFC 4998 ERS interop, OpenSSL CLI checks, and comparative benchmarks are verified continuously in:
-
-- **[Vanaheimr/MMRConformanceTests](https://github.com/Vanaheimr/MMRConformanceTests)** [![Conformance CI](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml)
-
-Sibling implementations tested for byte-for-byte interoperability:
-
-- **TypeScript**: [Vanaheimr/MerkleMountainRange.TS](https://github.com/Vanaheimr/MerkleMountainRange.TS)
-- **Rust**: [Vanaheimr/MerkleMountainRange.RS](https://github.com/Vanaheimr/MerkleMountainRange.RS)

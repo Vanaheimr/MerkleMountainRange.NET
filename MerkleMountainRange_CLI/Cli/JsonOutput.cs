@@ -13,10 +13,13 @@ namespace Vanaheimr.Mmr.Cli
             Converters             = { new JsonStringEnumConverter(), new HexBytesConverter() },
         };
 
+        public static string Serialize<T>(T value)
+            => JsonSerializer.Serialize(value, _opts);
+
         public static void Write<T>(T value)
         {
             // stdout — human-readable logs go to stderr via CliLogger.
-            Console.Out.Write(JsonSerializer.Serialize(value, _opts));
+            Console.Out.Write(Serialize(value));
             Console.Out.WriteLine();
         }
 
@@ -131,5 +134,46 @@ namespace Vanaheimr.Mmr.Cli
         bool                  Verified,
         int                   ChecksRun,
         IReadOnlyList<string> Failures);
+
+    internal sealed record InclusionProofJson(
+        string   Format,
+        string   Type,
+        long     LeafIndex,
+        long     LeafPosition,
+        long     MmrSize,
+        byte[]   Root,
+        byte[]   LeafHash,
+        byte[][] Path,
+        byte[][] Peaks,
+        int      PeakIndex);
+
+    internal sealed record ConsistencyProofJson(
+        string   Format,
+        string   Type,
+        long     OldSize,
+        long     NewSize,
+        byte[]   OldRoot,
+        byte[]   NewRoot,
+        byte[][] OldPeaks,
+        byte[][] NewPeaks,
+        byte[][] ClimbHashes);
+
+    internal sealed record VerifyInclusionProofJsonResult(
+        string Command,
+        string Type,
+        bool   Verified,
+        long   LeafIndex,
+        long   LeafPosition,
+        long   MmrSize,
+        byte[] ExpectedRoot);
+
+    internal sealed record VerifyConsistencyProofJsonResult(
+        string Command,
+        string Type,
+        bool   Verified,
+        long   OldSize,
+        long   NewSize,
+        byte[] OldRoot,
+        byte[] NewRoot);
 
 }

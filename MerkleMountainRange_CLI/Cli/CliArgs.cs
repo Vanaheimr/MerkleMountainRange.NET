@@ -11,6 +11,7 @@ namespace Vanaheimr.Mmr.Cli
             "--check-revocation",
             "--standard-attrs",
             "--recover",
+            "--consistency",
             "--help",
             "-h",
         };

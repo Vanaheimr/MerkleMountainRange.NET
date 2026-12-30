@@ -620,6 +620,15 @@ namespace Vanaheimr.Mmr
             }
         }
 
+        public MmrInclusionProof CreateInclusionProof(long index, long mmrSize)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.CreateInclusionProof(index, mmrSize);
+            }
+        }
+
         public MmrConsistencyProof CreateConsistencyProof(long oldSize)
         {
             lock (_lock)
@@ -629,12 +638,30 @@ namespace Vanaheimr.Mmr
             }
         }
 
+        public MmrConsistencyProof CreateConsistencyProof(long oldSize, long newSize)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.CreateConsistencyProof(oldSize, newSize);
+            }
+        }
+
         public byte[] ComputeRoot()
         {
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _mmr.ComputeRoot();
+            }
+        }
+
+        public byte[] ComputeRoot(long mmrSize)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.ComputeRoot(mmrSize);
             }
         }
 

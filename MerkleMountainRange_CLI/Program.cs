@@ -73,6 +73,8 @@ namespace Vanaheimr.Mmr
             "info"                     => Task.FromResult(InfoCommand.Run(subArgs)),
             "verify"                   => Task.FromResult(VerifyCommand.Run(subArgs)),
             "append"                   => Task.FromResult(AppendCommand.Run(subArgs)),
+            "prove"                    => Task.FromResult(ProveCommand.Run(subArgs)),
+            "verify-proof"             => Task.FromResult(VerifyProofCommand.Run(subArgs)),
             "verify-chain"             => Task.FromResult(VerifyChainCommand.Run(subArgs)),
             "check-vectors"            => Task.FromResult(CheckVectorsCommand.Run(subArgs)),
             "sign"                     => SignCommand.RunAsync(subArgs),
@@ -106,6 +108,15 @@ namespace Vanaheimr.Mmr
 
                   append DIR --data UTF8 [--producer ID --seq INT64] [--json]
                                            append an entry to a SecureLog
+
+                  prove DIR --leaf INDEX [--at-size SIZE] [--out FILE] [--json]
+                  prove DIR --consistency --from-size OLD_SIZE [--to-size NEW_SIZE]
+                            [--out FILE] [--json]
+                                           generate an inclusion or consistency proof (read-only)
+
+                  verify-proof PROOF.json [--root HEX] [--old-root HEX] [--new-root HEX]
+                               [--json]
+                                           verify an inclusion or consistency proof offline
 
                   verify-chain ROOT_DIR [--json]
                                            verify a RotatingSecureLog segment chain (read-only)

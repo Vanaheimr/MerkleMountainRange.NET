@@ -398,6 +398,240 @@ namespace Vanaheimr.Mmr.Tests
             });
         }
 
+        [Test]
+        public async Task Cli_Prove_And_VerifyProof_Inclusion_Current_Historical_WrongRoot_And_Tampered()
+        {
+            string logDir    = Path.Combine(_dir, "prove-inc-log");
+            string proofFile = Path.Combine(_dir, "inc-proof.json");
+            string histFile  = Path.Combine(_dir, "inc-hist-proof.json");
+
+            byte[] rootAtSize4;
+            byte[] finalRoot;
+            using (var log = SecureLog.Open(logDir))
+            {
+                for (int i = 0; i < 3; i++)
+                    log.Append($"entry-{i}");
+                rootAtSize4 = log.ComputeRoot();
+                Assert.That(log.MmrSize, Is.EqualTo(4));
+
+                for (int i = 3; i < 10; i++)
+                    log.Append($"entry-{i}");
+                finalRoot = log.ComputeRoot();
+            }
+
+            string rootAtSize4Hex = Convert.ToHexString(rootAtSize4);
+            string finalRootHex   = Convert.ToHexString(finalRoot);
+
+            // 1) Current inclusion proof written to --out file
+            Assert.That(await Program.Main(["prove", logDir, "--leaf", "3", "--out", proofFile]), Is.EqualTo(0));
+            Assert.That(File.Exists(proofFile), Is.True);
+
+            using (var proofDoc = JsonDocument.Parse(File.ReadAllText(proofFile)))
+            {
+                var r = proofDoc.RootElement;
+                Assert.Multiple(() =>
+                {
+                    Assert.That(r.GetProperty("Format").GetString(), Is.EqualTo("VHRPRF01"));
+                    Assert.That(r.GetProperty("Type").GetString(), Is.EqualTo("inclusion"));
+                    Assert.That(r.GetProperty("LeafIndex").GetInt64(), Is.EqualTo(3));
+                    Assert.That(r.GetProperty("LeafPosition").GetInt64(), Is.EqualTo(5));
+                    Assert.That(r.GetProperty("Root").GetString(), Is.EqualTo(finalRootHex));
+                    Assert.That(r.GetProperty("Path").GetArrayLength(), Is.GreaterThan(0));
+                    Assert.That(r.GetProperty("Peaks").GetArrayLength(), Is.GreaterThan(0));
+                });
+            }
+
+            // Verify offline with embedded root
+            string verJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "verify-proof", proofFile]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using (var doc = JsonDocument.Parse(verJson))
+            {
+                var r = doc.RootElement;
+                Assert.Multiple(() =>
+                {
+                    Assert.That(r.GetProperty("Command").GetString(), Is.EqualTo("verify-proof"));
+                    Assert.That(r.GetProperty("Type").GetString(), Is.EqualTo("inclusion"));
+                    Assert.That(r.GetProperty("Verified").GetBoolean(), Is.True);
+                    Assert.That(r.GetProperty("LeafIndex").GetInt64(), Is.EqualTo(3));
+                    Assert.That(r.GetProperty("LeafPosition").GetInt64(), Is.EqualTo(5));
+                    Assert.That(r.GetProperty("ExpectedRoot").GetString(), Is.EqualTo(finalRootHex));
+                });
+            }
+
+            // Wrong --root override -> exit 1, Verified=false
+            string wrongRootJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", proofFile, "--root", rootAtSize4Hex, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(wrongRootJson))
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+
+            // 2) Historical inclusion proof (--at-size 4) printed to stdout
+            string histProofJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["prove", logDir, "--leaf", "1", "--at-size", "4"]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            File.WriteAllText(histFile, histProofJson);
+
+            using (var doc = JsonDocument.Parse(histProofJson))
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(doc.RootElement.GetProperty("MmrSize").GetInt64(), Is.EqualTo(4));
+                    Assert.That(doc.RootElement.GetProperty("Root").GetString(), Is.EqualTo(rootAtSize4Hex));
+                });
+            }
+            Assert.That(await Program.Main(["verify-proof", histFile, "--root", rootAtSize4Hex, "--json"]), Is.EqualTo(0));
+
+            // 3) Tampered LeafHash -> exit 1, Verified=false
+            string tamperedLeafFile = Path.Combine(_dir, "inc-tampered-leaf.json");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(proofFile)))
+            {
+                string origLeaf = doc.RootElement.GetProperty("LeafHash").GetString()!;
+                string badLeaf  = (origLeaf[0] == '0' ? "F" : "0") + origLeaf[1..];
+                File.WriteAllText(tamperedLeafFile, File.ReadAllText(proofFile).Replace(origLeaf, badLeaf));
+            }
+            string tamperedLeafOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", tamperedLeafFile, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(tamperedLeafOut))
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+
+            // 4) Tampered Path -> exit 1, Verified=false
+            string tamperedPathFile = Path.Combine(_dir, "inc-tampered-path.json");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(proofFile)))
+            {
+                string origSib = doc.RootElement.GetProperty("Path")[0].GetString()!;
+                string badSib  = (origSib[0] == '0' ? "F" : "0") + origSib[1..];
+                File.WriteAllText(tamperedPathFile, File.ReadAllText(proofFile).Replace(origSib, badSib));
+            }
+            string tamperedPathOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", tamperedPathFile, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(tamperedPathOut))
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+
+            // 5) Bad Format -> exit 1, Usage error -> exit 2
+            string badFmtFile = Path.Combine(_dir, "bad-fmt.json");
+            File.WriteAllText(badFmtFile, File.ReadAllText(proofFile).Replace("VHRPRF01", "WRONG001"));
+            Assert.That(await Program.Main(["verify-proof", badFmtFile]), Is.EqualTo(1));
+            Assert.That(await Program.Main(["verify-proof"]), Is.EqualTo(2));
+            Assert.That(await Program.Main(["prove", logDir]), Is.EqualTo(2));
+        }
+
+        [Test]
+        public async Task Cli_Prove_And_VerifyProof_Consistency_Valid_WrongRoots_And_Tampered()
+        {
+            string logDir     = Path.Combine(_dir, "prove-cons-log");
+            string proofFile  = Path.Combine(_dir, "cons-proof.json");
+            string rangedFile = Path.Combine(_dir, "cons-ranged.json");
+
+            byte[] rootSize4;
+            byte[] rootSize11;
+            byte[] rootFinal;
+            using (var log = SecureLog.Open(logDir))
+            {
+                for (int i = 0; i < 3; i++) log.Append($"c-{i}");
+                rootSize4 = log.ComputeRoot();
+                Assert.That(log.MmrSize, Is.EqualTo(4));
+
+                for (int i = 3; i < 7; i++) log.Append($"c-{i}");
+                rootSize11 = log.ComputeRoot();
+                Assert.That(log.MmrSize, Is.EqualTo(11));
+
+                for (int i = 7; i < 12; i++) log.Append($"c-{i}");
+                rootFinal = log.ComputeRoot();
+            }
+
+            string root4Hex     = Convert.ToHexString(rootSize4);
+            string root11Hex    = Convert.ToHexString(rootSize11);
+            string rootFinalHex = Convert.ToHexString(rootFinal);
+
+            // 1) Consistency proof from 4 to current size
+            Assert.That(await Program.Main([
+                "prove", logDir, "--consistency", "--from-size", "4", "--out", proofFile,
+            ]), Is.EqualTo(0));
+
+            using (var doc = JsonDocument.Parse(File.ReadAllText(proofFile)))
+            {
+                var r = doc.RootElement;
+                Assert.Multiple(() =>
+                {
+                    Assert.That(r.GetProperty("Format").GetString(), Is.EqualTo("VHRPRF01"));
+                    Assert.That(r.GetProperty("Type").GetString(), Is.EqualTo("consistency"));
+                    Assert.That(r.GetProperty("OldSize").GetInt64(), Is.EqualTo(4));
+                    Assert.That(r.GetProperty("OldRoot").GetString(), Is.EqualTo(root4Hex));
+                    Assert.That(r.GetProperty("NewRoot").GetString(), Is.EqualTo(rootFinalHex));
+                    Assert.That(r.GetProperty("ClimbHashes").GetArrayLength(), Is.GreaterThan(0));
+                });
+            }
+
+            string okJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", proofFile, "--json"]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using (var doc = JsonDocument.Parse(okJson))
+            {
+                var r = doc.RootElement;
+                Assert.Multiple(() =>
+                {
+                    Assert.That(r.GetProperty("Command").GetString(), Is.EqualTo("verify-proof"));
+                    Assert.That(r.GetProperty("Type").GetString(), Is.EqualTo("consistency"));
+                    Assert.That(r.GetProperty("Verified").GetBoolean(), Is.True);
+                    Assert.That(r.GetProperty("OldSize").GetInt64(), Is.EqualTo(4));
+                    Assert.That(r.GetProperty("OldRoot").GetString(), Is.EqualTo(root4Hex));
+                    Assert.That(r.GetProperty("NewRoot").GetString(), Is.EqualTo(rootFinalHex));
+                });
+            }
+
+            // 2) Consistency proof with explicit --to-size 11 and leading --consistency flag
+            Assert.That(await Program.Main([
+                "prove", "--consistency", logDir, "--from-size", "4", "--to-size", "11", "--out", rangedFile,
+            ]), Is.EqualTo(0));
+            Assert.That(await Program.Main([
+                "verify-proof", rangedFile, "--old-root", root4Hex, "--new-root", root11Hex, "--json",
+            ]), Is.EqualTo(0));
+
+            // 3) Wrong --old-root -> exit 1, Verified=false
+            string wrongOldOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", rangedFile, "--old-root", root11Hex, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(wrongOldOut))
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+
+            // 4) Wrong --new-root (and --root fallback) -> exit 1, Verified=false
+            Assert.That(await Program.Main(["verify-proof", rangedFile, "--new-root", rootFinalHex, "--json"]), Is.EqualTo(1));
+            Assert.That(await Program.Main(["verify-proof", rangedFile, "--root", rootFinalHex, "--json"]), Is.EqualTo(1));
+
+            // 5) Tampered ClimbHashes -> exit 1, Verified=false
+            string tamperedClimbFile = Path.Combine(_dir, "cons-tampered-climb.json");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(proofFile)))
+            {
+                string origHash = doc.RootElement.GetProperty("ClimbHashes")[0].GetString()!;
+                string badHash  = (origHash[0] == '0' ? "F" : "0") + origHash[1..];
+                File.WriteAllText(tamperedClimbFile, File.ReadAllText(proofFile).Replace(origHash, badHash));
+            }
+            string tamperedClimbOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-proof", tamperedClimbFile, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(tamperedClimbOut))
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+        }
+
         private static async Task<string> CaptureStdoutAsync(Func<Task> action)
         {
             var original = Console.Out;

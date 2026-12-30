@@ -11,6 +11,8 @@ namespace Vanaheimr.Mmr
     /// </summary>
     public sealed class Sha256MmrHasher : IMmrHasher
     {
+        public static Sha256MmrHasher Instance { get; } = new();
+
         private const byte LeafTag     = 0x00;
         private const byte InternalTag = 0x01;
         private const byte BagTag      = 0x02;

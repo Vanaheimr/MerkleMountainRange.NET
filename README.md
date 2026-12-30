@@ -1,4 +1,4 @@
-# Merkle Mountain Range
+# Merkle Mountain Range for C# / .NET
 
 Append-only Merkle Mountain Range (MMR) library and CLI for tamper-evident log files
 on **.NET 11** (`net11.0`, `runtime-async=on`) with ECDSA/EdDSA/Post-Quantum signatures,

@@ -1,4 +1,4 @@
-# Vanaheimr.Mmr
+# Merkle Mountain Range
 
 Append-only Merkle Mountain Range (MMR) für manipulationssichere Log-Dateien
 auf **.NET 11** (`net11.0`, `runtime-async=on`) mit ECDSA/EdDSA/PQC-Signaturen,

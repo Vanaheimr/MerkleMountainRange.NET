@@ -2,289 +2,292 @@ using System.Buffers.Binary;
 using System.Text;
 using Microsoft.Extensions.Logging;
 
-namespace Vanaheimr.Mmr;
-
-/// <summary>
-/// Sidecar store for replay protection. Maps (ProducerId, ProducerSeq) pairs
-/// to their corresponding LeafIndex.
-///
-/// File layout: append-only sequence of records, each formatted as:
-/// <code>
-///   [producerIdLen:2 BE][producerId UTF-8][producerSeq:8 BE][leafIndex:8 BE]
-/// </code>
-/// Optionally, <see cref="MaxEntries"/> bounds the in-memory cache via FIFO eviction
-/// for resource-constrained embedded systems (e.g. charging stations).
-/// </summary>
-public sealed class ReplayProtectionStore : IDisposable
+namespace Vanaheimr.Mmr
 {
-    private readonly FileStream                        _stream;
-    private readonly Dictionary<(string, long), long>  _map            = new();
-    private readonly Queue<(string, long)>             _evictionOrder  = new();
-    private readonly Lock                              _lock           = new();
-    private readonly int                               _maxEntries;
-    private readonly ILogger?                          _logger;
-    private const int MaxProducerIdLen = 1024;
-
-    public static ReplayProtectionStore Open(string path, int maxEntries = 0, ILogger? logger = null)
-    {
-        if (maxEntries < 0)
-            throw new ArgumentOutOfRangeException(nameof(maxEntries), "maxEntries must be >= 0 (0 = unlimited).");
-
-        var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-        try
-        {
-            return new ReplayProtectionStore(fs, maxEntries, logger);
-        }
-        catch
-        {
-            fs.Dispose();
-            throw;
-        }
-    }
-
-    private ReplayProtectionStore(FileStream stream, int maxEntries, ILogger? logger)
-    {
-        _stream     = stream;
-        _maxEntries = maxEntries;
-        _logger     = logger;
-        Replay();
-    }
-
-    public int MaxEntries => _maxEntries;
-
-    public int Count
-    {
-        get { lock (_lock) return _map.Count; }
-    }
-
-    /// <summary>Returns true if this producer sequence has already been recorded.</summary>
-    public bool TryGet(string producerId, long producerSeq, out long leafIndex)
-    {
-        lock (_lock)
-        {
-            return _map.TryGetValue((producerId, producerSeq), out leafIndex);
-        }
-    }
-
-    /// <summary>Persists (producerId, producerSeq) -> leafIndex and flushes to disk.</summary>
-    public void Add(string producerId, long producerSeq, long leafIndex)
-    {
-        ArgumentNullException.ThrowIfNull(producerId);
-        var idBytes = Encoding.UTF8.GetBytes(producerId);
-        if (idBytes.Length > MaxProducerIdLen)
-            throw new ArgumentException($"producerId too long ({idBytes.Length} > {MaxProducerIdLen}).");
-
-        lock (_lock)
-        {
-            var key = (producerId, producerSeq);
-            if (_map.ContainsKey(key))
-                return; // already known, idempotent
-
-            byte[] record = EncodeRecord(idBytes, producerSeq, leafIndex);
-            _stream.Position = _stream.Length;
-            _stream.Write(record);
-            _stream.Flush(true);
-
-            InsertInMemoryUnsafe(key, leafIndex);
-        }
-    }
 
     /// <summary>
-    /// Removes all entries whose <c>leafIndex &gt;= validLeafCount</c> after power-loss recovery
-    /// and rewrites the file compactly. Returns the number of removed entries.
+    /// Sidecar store for replay protection. Maps (ProducerId, ProducerSeq) pairs
+    /// to their corresponding LeafIndex.
+    ///
+    /// File layout: append-only sequence of records, each formatted as:
+    /// <code>
+    ///   [producerIdLen:2 BE][producerId UTF-8][producerSeq:8 BE][leafIndex:8 BE]
+    /// </code>
+    /// Optionally, <see cref="MaxEntries"/> bounds the in-memory cache via FIFO eviction
+    /// for resource-constrained embedded systems (e.g. charging stations).
     /// </summary>
-    public int PruneLeafIndicesAtOrAbove(long validLeafCount)
+    public sealed class ReplayProtectionStore : IDisposable
     {
-        if (validLeafCount < 0)
-            throw new ArgumentOutOfRangeException(nameof(validLeafCount));
+        private readonly FileStream                        _stream;
+        private readonly Dictionary<(string, long), long>  _map            = new();
+        private readonly Queue<(string, long)>             _evictionOrder  = new();
+        private readonly Lock                              _lock           = new();
+        private readonly int                               _maxEntries;
+        private readonly ILogger?                          _logger;
+        private const int MaxProducerIdLen = 1024;
 
-        lock (_lock)
+        public static ReplayProtectionStore Open(string path, int maxEntries = 0, ILogger? logger = null)
         {
-            int removed = 0;
-            var kept = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
+            if (maxEntries < 0)
+                throw new ArgumentOutOfRangeException(nameof(maxEntries), "maxEntries must be >= 0 (0 = unlimited).");
 
-            if (_maxEntries > 0)
+            var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            try
             {
-                while (_evictionOrder.Count > 0)
-                {
-                    var key = _evictionOrder.Dequeue();
-                    if (!_map.TryGetValue(key, out long leafIdx))
-                        continue;
-                    if (leafIdx >= validLeafCount)
-                    {
-                        _map.Remove(key);
-                        removed++;
-                    }
-                    else
-                    {
-                        kept.Add((key, leafIdx));
-                    }
-                }
-                foreach (var (key, _) in kept)
-                    _evictionOrder.Enqueue(key);
+                return new ReplayProtectionStore(fs, maxEntries, logger);
             }
-            else
+            catch
             {
-                foreach (var kv in _map)
+                fs.Dispose();
+                throw;
+            }
+        }
+
+        private ReplayProtectionStore(FileStream stream, int maxEntries, ILogger? logger)
+        {
+            _stream     = stream;
+            _maxEntries = maxEntries;
+            _logger     = logger;
+            Replay();
+        }
+
+        public int MaxEntries => _maxEntries;
+
+        public int Count
+        {
+            get { lock (_lock) return _map.Count; }
+        }
+
+        /// <summary>Returns true if this producer sequence has already been recorded.</summary>
+        public bool TryGet(string producerId, long producerSeq, out long leafIndex)
+        {
+            lock (_lock)
+            {
+                return _map.TryGetValue((producerId, producerSeq), out leafIndex);
+            }
+        }
+
+        /// <summary>Persists (producerId, producerSeq) -> leafIndex and flushes to disk.</summary>
+        public void Add(string producerId, long producerSeq, long leafIndex)
+        {
+            ArgumentNullException.ThrowIfNull(producerId);
+            var idBytes = Encoding.UTF8.GetBytes(producerId);
+            if (idBytes.Length > MaxProducerIdLen)
+                throw new ArgumentException($"producerId too long ({idBytes.Length} > {MaxProducerIdLen}).");
+
+            lock (_lock)
+            {
+                var key = (producerId, producerSeq);
+                if (_map.ContainsKey(key))
+                    return; // already known, idempotent
+
+                byte[] record = EncodeRecord(idBytes, producerSeq, leafIndex);
+                _stream.Position = _stream.Length;
+                _stream.Write(record);
+                _stream.Flush(true);
+
+                InsertInMemoryUnsafe(key, leafIndex);
+            }
+        }
+
+        /// <summary>
+        /// Removes all entries whose <c>leafIndex &gt;= validLeafCount</c> after power-loss recovery
+        /// and rewrites the file compactly. Returns the number of removed entries.
+        /// </summary>
+        public int PruneLeafIndicesAtOrAbove(long validLeafCount)
+        {
+            if (validLeafCount < 0)
+                throw new ArgumentOutOfRangeException(nameof(validLeafCount));
+
+            lock (_lock)
+            {
+                int removed = 0;
+                var kept = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
+
+                if (_maxEntries > 0)
                 {
-                    if (kv.Value >= validLeafCount)
-                        removed++;
-                    else
-                        kept.Add((kv.Key, kv.Value));
+                    while (_evictionOrder.Count > 0)
+                    {
+                        var key = _evictionOrder.Dequeue();
+                        if (!_map.TryGetValue(key, out long leafIdx))
+                            continue;
+                        if (leafIdx >= validLeafCount)
+                        {
+                            _map.Remove(key);
+                            removed++;
+                        }
+                        else
+                        {
+                            kept.Add((key, leafIdx));
+                        }
+                    }
+                    foreach (var (key, _) in kept)
+                        _evictionOrder.Enqueue(key);
                 }
+                else
+                {
+                    foreach (var kv in _map)
+                    {
+                        if (kv.Value >= validLeafCount)
+                            removed++;
+                        else
+                            kept.Add((kv.Key, kv.Value));
+                    }
+                    if (removed > 0)
+                    {
+                        _map.Clear();
+                        foreach (var (key, leafIdx) in kept)
+                            _map[key] = leafIdx;
+                    }
+                }
+
                 if (removed > 0)
                 {
-                    _map.Clear();
-                    foreach (var (key, leafIdx) in kept)
-                        _map[key] = leafIdx;
+                    RewriteFileUnsafe(kept);
+                    _logger?.LogWarning(
+                        "ReplayProtectionStore recovery: pruned {Removed} stale entry/entries with leafIndex >= {ValidLeafCount}.",
+                        removed, validLeafCount);
                 }
-            }
 
-            if (removed > 0)
-            {
-                RewriteFileUnsafe(kept);
-                _logger?.LogWarning(
-                    "ReplayProtectionStore recovery: pruned {Removed} stale entry/entries with leafIndex >= {ValidLeafCount}.",
-                    removed, validLeafCount);
+                return removed;
             }
-
-            return removed;
         }
-    }
 
-    /// <summary>
-    /// Rewrites the sidecar file compactly so only entries currently in the active window
-    /// remain on disk (prevents unbounded file growth when <see cref="MaxEntries"/> &gt; 0).
-    /// </summary>
-    public void Compact()
-    {
-        lock (_lock)
+        /// <summary>
+        /// Rewrites the sidecar file compactly so only entries currently in the active window
+        /// remain on disk (prevents unbounded file growth when <see cref="MaxEntries"/> &gt; 0).
+        /// </summary>
+        public void Compact()
         {
-            var entries = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
+            lock (_lock)
+            {
+                var entries = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
+                if (_maxEntries > 0)
+                {
+                    foreach (var key in _evictionOrder)
+                        if (_map.TryGetValue(key, out long leafIdx))
+                            entries.Add((key, leafIdx));
+                }
+                else
+                {
+                    foreach (var kv in _map)
+                        entries.Add((kv.Key, kv.Value));
+                }
+                RewriteFileUnsafe(entries);
+            }
+        }
+
+        private void InsertInMemoryUnsafe((string, long) key, long leafIndex)
+        {
+            if (!_map.TryAdd(key, leafIndex))
+                return;
+
             if (_maxEntries > 0)
             {
-                foreach (var key in _evictionOrder)
-                    if (_map.TryGetValue(key, out long leafIdx))
-                        entries.Add((key, leafIdx));
+                _evictionOrder.Enqueue(key);
+                while (_map.Count > _maxEntries && _evictionOrder.Count > 0)
+                {
+                    var oldest = _evictionOrder.Dequeue();
+                    _map.Remove(oldest);
+                }
             }
-            else
-            {
-                foreach (var kv in _map)
-                    entries.Add((kv.Key, kv.Value));
-            }
-            RewriteFileUnsafe(entries);
         }
-    }
 
-    private void InsertInMemoryUnsafe((string, long) key, long leafIndex)
-    {
-        if (!_map.TryAdd(key, leafIndex))
-            return;
-
-        if (_maxEntries > 0)
+        private void RewriteFileUnsafe(List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)> entries)
         {
-            _evictionOrder.Enqueue(key);
-            while (_map.Count > _maxEntries && _evictionOrder.Count > 0)
+            _stream.Position = 0;
+            _stream.SetLength(0);
+            foreach (var ((pid, seq), leafIdx) in entries)
             {
-                var oldest = _evictionOrder.Dequeue();
-                _map.Remove(oldest);
+                byte[] idBytes = Encoding.UTF8.GetBytes(pid);
+                _stream.Write(EncodeRecord(idBytes, seq, leafIdx));
             }
+            _stream.Flush(true);
         }
-    }
 
-    private void RewriteFileUnsafe(List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)> entries)
-    {
-        _stream.Position = 0;
-        _stream.SetLength(0);
-        foreach (var ((pid, seq), leafIdx) in entries)
+        private static byte[] EncodeRecord(byte[] idBytes, long producerSeq, long leafIndex)
         {
-            byte[] idBytes = Encoding.UTF8.GetBytes(pid);
-            _stream.Write(EncodeRecord(idBytes, seq, leafIdx));
+            byte[] record = new byte[2 + idBytes.Length + 8 + 8];
+            BinaryPrimitives.WriteUInt16BigEndian(record.AsSpan(0, 2), (ushort)idBytes.Length);
+            idBytes.CopyTo(record.AsSpan(2));
+            BinaryPrimitives.WriteInt64BigEndian(record.AsSpan(2 + idBytes.Length, 8), producerSeq);
+            BinaryPrimitives.WriteInt64BigEndian(record.AsSpan(2 + idBytes.Length + 8, 8), leafIndex);
+            return record;
         }
-        _stream.Flush(true);
-    }
 
-    private static byte[] EncodeRecord(byte[] idBytes, long producerSeq, long leafIndex)
-    {
-        byte[] record = new byte[2 + idBytes.Length + 8 + 8];
-        BinaryPrimitives.WriteUInt16BigEndian(record.AsSpan(0, 2), (ushort)idBytes.Length);
-        idBytes.CopyTo(record.AsSpan(2));
-        BinaryPrimitives.WriteInt64BigEndian(record.AsSpan(2 + idBytes.Length, 8), producerSeq);
-        BinaryPrimitives.WriteInt64BigEndian(record.AsSpan(2 + idBytes.Length + 8, 8), leafIndex);
-        return record;
-    }
-
-    private void Replay()
-    {
-        _stream.Position = 0;
-        Span<byte> lenBuf = stackalloc byte[2];
-        Span<byte> num    = stackalloc byte[8];
-
-        while (_stream.Position < _stream.Length)
+        private void Replay()
         {
-            long recordStartPos = _stream.Position;
+            _stream.Position = 0;
+            Span<byte> lenBuf = stackalloc byte[2];
+            Span<byte> num    = stackalloc byte[8];
 
-            int read = _stream.Read(lenBuf);
-            if (read != 2)
+            while (_stream.Position < _stream.Length)
             {
-                Truncate(recordStartPos);
-                return;
-            }
-            int idLen = BinaryPrimitives.ReadUInt16BigEndian(lenBuf);
-            if (idLen > MaxProducerIdLen)
-            {
-                Truncate(recordStartPos);
-                return;
-            }
+                long recordStartPos = _stream.Position;
 
-            byte[] idBytes = new byte[idLen];
-            if (!ReadExactOrFail(_stream, idBytes))
-            {
-                Truncate(recordStartPos);
-                return;
-            }
+                int read = _stream.Read(lenBuf);
+                if (read != 2)
+                {
+                    Truncate(recordStartPos);
+                    return;
+                }
+                int idLen = BinaryPrimitives.ReadUInt16BigEndian(lenBuf);
+                if (idLen > MaxProducerIdLen)
+                {
+                    Truncate(recordStartPos);
+                    return;
+                }
 
-            if (!ReadExactOrFail(_stream, num))
-            {
-                Truncate(recordStartPos);
-                return;
-            }
-            long producerSeq = BinaryPrimitives.ReadInt64BigEndian(num);
+                byte[] idBytes = new byte[idLen];
+                if (!ReadExactOrFail(_stream, idBytes))
+                {
+                    Truncate(recordStartPos);
+                    return;
+                }
 
-            if (!ReadExactOrFail(_stream, num))
-            {
-                Truncate(recordStartPos);
-                return;
-            }
-            long leafIndex = BinaryPrimitives.ReadInt64BigEndian(num);
+                if (!ReadExactOrFail(_stream, num))
+                {
+                    Truncate(recordStartPos);
+                    return;
+                }
+                long producerSeq = BinaryPrimitives.ReadInt64BigEndian(num);
 
-            InsertInMemoryUnsafe((Encoding.UTF8.GetString(idBytes), producerSeq), leafIndex);
+                if (!ReadExactOrFail(_stream, num))
+                {
+                    Truncate(recordStartPos);
+                    return;
+                }
+                long leafIndex = BinaryPrimitives.ReadInt64BigEndian(num);
+
+                InsertInMemoryUnsafe((Encoding.UTF8.GetString(idBytes), producerSeq), leafIndex);
+            }
         }
-    }
 
-    private static bool ReadExactOrFail(Stream stream, Span<byte> buffer)
-    {
-        int total = 0;
-        while (total < buffer.Length)
+        private static bool ReadExactOrFail(Stream stream, Span<byte> buffer)
         {
-            int n = stream.Read(buffer[total..]);
-            if (n == 0) return false;
-            total += n;
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int n = stream.Read(buffer[total..]);
+                if (n == 0) return false;
+                total += n;
+            }
+            return true;
         }
-        return true;
+
+        private void Truncate(long validEndPos)
+        {
+            long oldLen = _stream.Length;
+            // Truncate partial trailing record cleanly at its start position
+            _stream.SetLength(validEndPos);
+            _stream.Position = validEndPos;
+            _stream.Flush(true);
+            _logger?.LogWarning(
+                "ReplayProtectionStore recovery: truncated corrupted tail from {OldLen} to {NewLen} bytes.",
+                oldLen, validEndPos);
+        }
+
+        public void Dispose() => _stream.Dispose();
     }
 
-    private void Truncate(long validEndPos)
-    {
-        long oldLen = _stream.Length;
-        // Truncate partial trailing record cleanly at its start position
-        _stream.SetLength(validEndPos);
-        _stream.Position = validEndPos;
-        _stream.Flush(true);
-        _logger?.LogWarning(
-            "ReplayProtectionStore recovery: truncated corrupted tail from {OldLen} to {NewLen} bytes.",
-            oldLen, validEndPos);
-    }
-
-    public void Dispose() => _stream.Dispose();
 }

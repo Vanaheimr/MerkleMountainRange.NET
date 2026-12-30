@@ -133,3 +133,14 @@ using var rotating = RotatingSecureLog.Open(
     new RotationPolicy(MaxEntriesPerSegment: 50_000, MaxBytesPerSegment: 32 * 1024 * 1024, MaxRetainedSegments: 12));
 rotating.Append(payload);
 ```
+
+## Conformance & Interoperability
+
+Cross-implementation binary wire-format compatibility, frozen golden test vectors, 14-algorithm cryptographic cross-verification, RFC 3161 / RFC 4998 ERS interop, OpenSSL CLI checks, and comparative benchmarks are verified continuously in:
+
+- **[Vanaheimr/MMRConformanceTests](https://github.com/Vanaheimr/MMRConformanceTests)** [![Conformance CI](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml)
+
+Sibling implementations tested for byte-for-byte interoperability:
+
+- **TypeScript**: [Vanaheimr/MerkleMountainRange.TS](https://github.com/Vanaheimr/MerkleMountainRange.TS)
+- **Rust**: [Vanaheimr/MerkleMountainRange.RS](https://github.com/Vanaheimr/MerkleMountainRange.RS)

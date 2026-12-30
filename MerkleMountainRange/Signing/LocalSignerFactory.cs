@@ -50,7 +50,7 @@ public static class LocalSignerFactory
         byte[]? certDer = null;
         if (certPemPath is not null)
         {
-            using var cert = X509Certificate2.CreateFromPemFile(certPemPath);
+            using var cert = X509Certificate2.CreateFromPem(File.ReadAllText(certPemPath));
             certDer = cert.Export(X509ContentType.Cert);
         }
 

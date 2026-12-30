@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/Vanaheimr/MerkleMountainRange.NET/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MerkleMountainRange.NET/actions/workflows/ci.yml)
 [![Nightly](https://github.com/Vanaheimr/MerkleMountainRange.NET/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/MerkleMountainRange.NET/actions/workflows/nightly.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 Append-only Merkle Mountain Range (MMR) library and CLI for tamper-evident log files
 on **.NET 11** (`net11.0`, `runtime-async=on`) with ECDSA/EdDSA/Post-Quantum signatures,

@@ -148,7 +148,7 @@ public class SnapshotSignerTests
             Assert.That(okResult.OverallValid, Is.True);
         });
 
-        // Fremdes, zeitlich gültiges Zertifikat (keyB) unterschieben -> muss abgelehnt werden
+        // Substitute an unrelated, currently valid certificate (keyB) -> must be rejected
         var swappedCert = signed with { SignerCertificateDer = certB.Export(X509ContentType.Cert) };
         using var badResult = SnapshotVerifier.Verify(swappedCert, verifierA);
         Assert.Multiple(() =>
@@ -168,20 +168,20 @@ public class SnapshotSignerTests
 
         var now = DateTimeOffset.UtcNow;
 
-        // Root-CA
+        // Root CA
         using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var rootReq = new CertificateRequest("CN=Vanaheimr Test Root CA", rootKey, HashAlgorithmName.SHA256);
         rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
         using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-10), now.AddDays(365));
 
-        // Fremde Root-CA
+        // Unrelated Root CA
         using var otherRootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var otherRootReq = new CertificateRequest("CN=Untrusted Root CA", otherRootKey, HashAlgorithmName.SHA256);
         otherRootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         using var otherRootCert = otherRootReq.CreateSelfSigned(now.AddDays(-10), now.AddDays(365));
 
-        // Signer-Leaf-Zertifikat, ausgestellt von Root-CA
+        // Signer leaf certificate issued by Root CA
         using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var leafReq = new CertificateRequest("CN=Log Signer Node", leafKey, HashAlgorithmName.SHA256);
         leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
@@ -192,7 +192,7 @@ public class SnapshotSignerTests
         var signed = await new SnapshotSigner(signer).SignAsync(snap, "chain-node");
         using var verifier = (EcdsaLocalVerifier)signer.ToVerifier();
 
-        // 1) Passender Trust-Anchor -> gültig
+        // 1) Matching trust anchor -> valid
         var goodAnchors = new X509Certificate2Collection { rootCert };
         using (var vOk = SnapshotVerifier.Verify(signed, verifier, new VerifyOptions { SignerTrustAnchors = goodAnchors }))
         {
@@ -205,7 +205,7 @@ public class SnapshotSignerTests
             });
         }
 
-        // 2) Falscher Trust-Anchor -> abgelehnt
+        // 2) Wrong trust anchor -> rejected
         var wrongAnchors = new X509Certificate2Collection { otherRootCert };
         using (var vWrong = SnapshotVerifier.Verify(signed, verifier, new VerifyOptions { SignerTrustAnchors = wrongAnchors }))
         {
@@ -217,7 +217,7 @@ public class SnapshotSignerTests
             });
         }
 
-        // 3) Trust-Anchor gefordert, aber kein Signer-Cert eingebettet -> abgelehnt
+        // 3) Trust anchor required, but no signer cert embedded -> rejected
         var noCert = signed with { SignerCertificateDer = null };
         using (var vNoCert = SnapshotVerifier.Verify(noCert, verifier, new VerifyOptions { SignerTrustAnchors = goodAnchors }))
         {
@@ -242,7 +242,7 @@ public class SnapshotSignerTests
         string privPath = Path.Combine(_dir, $"{alg}.pem");
         File.WriteAllText(privPath, generated.ExportPrivateKeyPem());
 
-        // Laden NUR mit Private-Key-PEM (Public Key wird automatisch abgeleitet)
+        // Load with private-key PEM ONLY (public key is derived automatically)
         var reloaded = BouncyCastleLocalSigner.LoadFromPem(privPath);
         var signed   = await new SnapshotSigner(reloaded).SignAsync(snap, "pqc-pem");
 
@@ -260,11 +260,11 @@ public class SnapshotSignerTests
 
         bool nativeSupported = SignatureAlgorithmInfo.IsNativePqcSupported(alg);
 
-        // 1) BouncyCastle erzwungen
+        // 1) BouncyCastle forced
         var bcSigner = LocalSignerFactory.Generate(alg, PqcBackend.BouncyCastle);
         Assert.That(bcSigner, Is.InstanceOf<BouncyCastleLocalSigner>());
 
-        // 2) Auto: nativ wenn OS-Support vorhanden, sonst BouncyCastle
+        // 2) Auto: native when OS supports it, otherwise BouncyCastle
         var autoSigner = LocalSignerFactory.Generate(alg, PqcBackend.Auto);
         try
         {
@@ -290,7 +290,7 @@ public class SnapshotSignerTests
             (autoSigner as IDisposable)?.Dispose();
         }
 
-        // 3) Native erzwungen
+        // 3) Native forced
         if (!nativeSupported)
         {
             Assert.Throws<PlatformNotSupportedException>(() => LocalSignerFactory.Generate(alg, PqcBackend.Native));
@@ -318,7 +318,7 @@ public class SnapshotSignerTests
         log.Append("cross-interop");
         var snap = log.CurrentSnapshot();
 
-        // A) Native signiert -> BouncyCastle verifiziert über PEM
+        // A) Native signs -> BouncyCastle verifies via PEM
         string natPriv = Path.Combine(_dir, $"{alg}-nat.pem");
         string natPub  = Path.Combine(_dir, $"{alg}-nat.pub.pem");
         using (var natSigner = NativePqcLocalSigner.Generate(alg))
@@ -332,7 +332,7 @@ public class SnapshotSignerTests
             Assert.That(v.OverallValid, Is.True, "Native signature must verify with BouncyCastle");
         }
 
-        // B) BouncyCastle signiert -> Native verifiziert über PEM
+        // B) BouncyCastle signs -> Native verifies via PEM
         string bcPriv = Path.Combine(_dir, $"{alg}-bc.pem");
         string bcPub  = Path.Combine(_dir, $"{alg}-bc.pub.pem");
         var bcSigner = BouncyCastleLocalSigner.Generate(alg);
@@ -347,7 +347,7 @@ public class SnapshotSignerTests
             Assert.That(v.OverallValid, Is.True, "BouncyCastle signature must verify with Native .NET");
         }
 
-        // C) BouncyCastle-Private-PEM in Native Signer laden & signieren
+        // C) Load BouncyCastle private PEM into Native signer & sign
         using (var natReloaded = (NativePqcLocalSigner)LocalSignerFactory.LoadFromPem(
             bcPriv, algorithm: alg, pqcBackend: PqcBackend.Native))
         {
@@ -356,5 +356,49 @@ public class SnapshotSignerTests
             using var v = SnapshotVerifier.Verify(signedReloaded, bcVerifier2);
             Assert.That(v.OverallValid, Is.True, "BC private PEM loaded in Native signer must verify with BC");
         }
+    }
+
+    [Test]
+    public async Task SnapshotSigner_Uses_Async_ILocalSigner_And_Honors_Cancellation()
+    {
+        using var log = SecureLog.Open(_dir);
+        log.Append("async-hsm");
+        var snap = log.CurrentSnapshot();
+
+        using var inner = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
+        var asyncHsm = new MockAsyncHsmSigner(inner);
+        var ss = new SnapshotSigner(asyncHsm);
+
+        var signed = await ss.SignAsync(snap, "hsm-node");
+        Assert.That(asyncHsm.SignAsyncCalls, Is.EqualTo(1));
+
+        using var verifier = (EcdsaLocalVerifier)inner.ToVerifier();
+        using var v = SnapshotVerifier.Verify(signed, verifier);
+        Assert.That(v.OverallValid, Is.True);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => ss.SignAsync(snap, "hsm-node", cancellationToken: cts.Token));
+    }
+
+    private sealed class MockAsyncHsmSigner(EcdsaLocalSigner inner) : ILocalSigner
+    {
+        public int     SignAsyncCalls { get; private set; }
+        public string  AlgorithmOid   => inner.AlgorithmOid;
+        public byte[]? CertificateDer => inner.CertificateDer;
+
+        public byte[] Sign(ReadOnlySpan<byte> data)
+            => throw new InvalidOperationException("Sync Sign() must not be called by SnapshotSigner.SignAsync.");
+
+        public async ValueTask<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Yield();
+            SignAsyncCalls++;
+            return inner.Sign(data.Span);
+        }
+
+        public ILocalVerifier ToVerifier() => inner.ToVerifier();
     }
 }

@@ -66,7 +66,7 @@ public class SnapshotRecordTests
     [Test]
     public void V1_Snapshot_Still_Parses()
     {
-        // V1-Magic + minimaler Body, ohne Attributes-Block
+        // V1 magic + minimal body without attributes block
         var v1 = BuildV1Bytes();
         var rt = SnapshotRecord.ParseCanonical(v1);
         Assert.Multiple(() =>
@@ -138,7 +138,7 @@ public class SnapshotRecordTests
     [Test]
     public void SignedSnapshot_Rejects_Overflow_Length_And_Trailing_Bytes()
     {
-        // Overflow-Länge int.MaxValue direkt hinter Magic "VHRSGN01"
+        // Overflow length int.MaxValue right after magic "VHRSGN01"
         byte[] overflow = new byte[8 + 4];
         Encoding.ASCII.GetBytes("VHRSGN01").CopyTo(overflow, 0);
         BinaryPrimitives.WriteInt32BigEndian(overflow.AsSpan(8, 4), int.MaxValue);

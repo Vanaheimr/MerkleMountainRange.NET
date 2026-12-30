@@ -1,8 +1,8 @@
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Beweist, dass eine MMR der Größe <see cref="NewSize"/> append-only-konsistent
-/// zur MMR der Größe <see cref="OldSize"/> ist.
+/// Proves that an MMR of size <see cref="NewSize"/> is append-only consistent
+/// with an earlier MMR of size <see cref="OldSize"/>.
 /// </summary>
 public sealed record MmrConsistencyProof(
     long OldSize,

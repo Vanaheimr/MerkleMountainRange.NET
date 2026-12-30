@@ -5,10 +5,29 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Features>$(Features);runtime-async=on</Features>
+
+    <PackageId>Vanaheimr.Mmr</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>GraphDefined GmbH</Authors>
+    <Company>GraphDefined GmbH</Company>
+    <Product>Vanaheimr.Mmr</Product>
+    <Description>Append-only Merkle Mountain Range (MMR) library for tamper-evident logs with crash recovery, segment rotation, ECDSA/EdDSA/PQC snapshot signing, RFC 3161 timestamping, and RFC 4998 Evidence Records.</Description>
+    <PackageTags>mmr;merkle;audit-log;tamper-evident;cryptography;pqc;ml-dsa;slh-dsa;rfc3161;rfc4998;ocpp</PackageTags>
+    <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
   </ItemGroup>
 

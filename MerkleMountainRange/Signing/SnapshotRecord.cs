@@ -4,13 +4,13 @@ using System.Text;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Kanonischer, signierbarer Snapshot eines MMR-Zustands.
+/// Canonical, signable snapshot of an MMR state.
 ///
-/// Format-Versionen:
-///   V1 (Magic "VHRSNAP1") — ohne Attributes
-///   V2 (Magic "VHRSNAP2") — mit Attributes-Bag (Audit-Trail des Signers)
+/// Format versions:
+///   V1 (magic "VHRSNAP1") — without attributes
+///   V2 (magic "VHRSNAP2") — with attributes bag (signer audit trail)
 ///
-/// V2 wird beim Schreiben immer benutzt; V1 wird beim Lesen weiterhin akzeptiert.
+/// V2 is always used when writing; V1 remains accepted when reading.
 /// </summary>
 public sealed record SnapshotRecord(
     long                              MmrSize,
@@ -105,7 +105,7 @@ public sealed record SnapshotRecord(
         ParseCommonPrefix(s, out var common, out var trailing);
         if (trailing.Length != 0)
             throw new InvalidDataException("Unexpected trailing bytes in V1 snapshot.");
-        return common; // ohne Attributes
+        return common; // without attributes
     }
 
     private static void ParseCommonPrefix(
@@ -169,7 +169,7 @@ public sealed record SnapshotRecord(
             SignerId:        signerId);
     }
 
-    // ---- Attribute-Encoding ----
+    // ---- Attribute encoding ----
     // Format: [count:2 BE]([keyLen:2 BE][key UTF-8][valueLen:4 BE][value UTF-8])*
 
     private static readonly Dictionary<string,string> EmptyAttrs = new();
@@ -179,10 +179,10 @@ public sealed record SnapshotRecord(
         if (attrs.Count == 0) return Array.Empty<byte>();
         if (attrs.Count > ushort.MaxValue) throw new InvalidOperationException("too many attributes");
 
-        // Sortiert serialisieren für deterministische Bytes
+        // Serialize sorted for deterministic bytes
         var sorted = attrs.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToArray();
 
-        // Vorberechnung Größe
+        // Precompute total byte length
         int total = 2;
         foreach (var (k, v) in sorted)
         {

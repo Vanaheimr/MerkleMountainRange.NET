@@ -5,8 +5,8 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Nativer .NET-11-Verifier für Post-Quantum-Algorithmen auf Basis von
-/// <see cref="MLDsa"/> (FIPS 204) und <see cref="SlhDsa"/> (FIPS 205).
+/// Native .NET 11 verifier for Post-Quantum algorithms backed by
+/// <see cref="MLDsa"/> (FIPS 204) and <see cref="SlhDsa"/> (FIPS 205).
 /// </summary>
 public sealed class NativePqcLocalVerifier : ILocalVerifier, IDisposable
 {

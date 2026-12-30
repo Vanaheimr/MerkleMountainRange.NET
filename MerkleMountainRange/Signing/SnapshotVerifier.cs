@@ -6,7 +6,7 @@ namespace Vanaheimr.Mmr.Signing;
 
 public static class SnapshotVerifier
 {
-    /// <summary>Vollständiges Ergebnis einer Snapshot-Verifikation.</summary>
+    /// <summary>Complete result of a snapshot verification.</summary>
     public sealed record VerificationResult(
         bool                LocalSignatureValid,
         bool                Rfc3161TokenPresent,
@@ -30,8 +30,8 @@ public static class SnapshotVerifier
     }
 
     /// <summary>
-    /// Verifiziert die lokale Signatur, optional das RFC 3161 Token, und prüft den
-    /// Lifetime des Signer-Certs gegen den Stempel-Zeitpunkt.
+    /// Verifies the local signature, optional RFC 3161 token, and signer certificate
+    /// lifetime, public-key binding, and optional trust chain at the signing time.
     /// </summary>
     public static VerificationResult Verify(
         SignedSnapshot              signed,
@@ -46,8 +46,8 @@ public static class SnapshotVerifier
 
         if (verifier.AlgorithmOid != signed.LocalSignatureAlgorithmOid)
             warnings.Add(
-                $"Verifier OID {verifier.AlgorithmOid} weicht von Snapshot OID " +
-                $"{signed.LocalSignatureAlgorithmOid} ab.");
+                $"Verifier OID {verifier.AlgorithmOid} differs from snapshot OID " +
+                $"{signed.LocalSignatureAlgorithmOid}.");
 
         var canonical = signed.Record.ToCanonicalBytes();
         bool localOk  = verifier.Verify(canonical, signed.LocalSignature);
@@ -73,7 +73,7 @@ public static class SnapshotVerifier
             if (tsaOk) tsaTime = t;
         }
 
-        // Signer-Cert Lifetime, Public-Key-Bindung & optionale Trust-Anchor-Kette
+        // Signer certificate lifetime, public-key binding & optional trust-anchor chain
         bool certPresent       = signed.SignerCertificateDer is { Length: > 0 };
         bool certValidAtSign   = true;
         bool certTrusted       = true;
@@ -92,13 +92,13 @@ public static class SnapshotVerifier
                 notBefore = certNotBefore;
                 notAfter  = certNotAfter;
 
-                // Wir prüfen gegen TSA-Zeitpunkt wenn vorhanden, sonst gegen Record.CreatedAt.
+                // Validate against the TSA timestamp if present, otherwise against Record.CreatedAt.
                 var signTime = tsaTime ?? signed.Record.CreatedAt;
                 bool lifetimeOk = signTime >= certNotBefore && signTime <= certNotAfter;
                 if (!lifetimeOk)
                     warnings.Add(
                         $"Signer cert NotBefore={certNotBefore:O} NotAfter={certNotAfter:O} " +
-                        $"deckt Stempelzeit {signTime:O} nicht ab.");
+                        $"does not cover signing time {signTime:O}.");
 
                 bool keyMatchesSig = VerifySignatureWithCertificate(
                     signed.SignerCertificateDer!,
@@ -123,14 +123,14 @@ public static class SnapshotVerifier
             }
             catch (Exception ex)
             {
-                warnings.Add($"Signer-Cert konnte nicht geparst werden: {ex.Message}");
+                warnings.Add($"Failed to parse signer certificate: {ex.Message}");
                 certValidAtSign = false;
                 if (requireSignerTrust) certTrusted = false;
             }
         }
         else if (requireSignerTrust)
         {
-            warnings.Add("Signer-Trust-Anchors angegeben, aber Snapshot enthält kein Signer-Cert.");
+            warnings.Add("Signer trust anchors were provided, but snapshot contains no signer certificate.");
             certTrusted = false;
         }
 
@@ -194,7 +194,7 @@ public static class SnapshotVerifier
         var alg = SignatureAlgorithmInfo.FromOid(algorithmOid);
         if (alg is null)
         {
-            warnings.Add($"Unbekannte Signatur-OID {algorithmOid}; Signer-Cert-Bindung nicht prüfbar.");
+            warnings.Add($"Unknown signature OID {algorithmOid}; cannot verify signer certificate binding.");
             return false;
         }
 
@@ -203,7 +203,7 @@ public static class SnapshotVerifier
             using var certEc = cert.GetECDsaPublicKey();
             if (certEc is null)
             {
-                warnings.Add("Signer-Cert enthält keinen ECDSA Public Key passend zur Signatur-OID.");
+                warnings.Add("Signer certificate does not contain an ECDSA public key matching the signature OID.");
                 return false;
             }
 
@@ -217,7 +217,7 @@ public static class SnapshotVerifier
 
             if (!certEc.VerifyData(canonicalData, signature, hashAlg, DSASignatureFormat.Rfc3279DerSequence))
             {
-                warnings.Add("Public Key des eingebetteten Signer-Certs passt nicht zur lokalen Signatur.");
+                warnings.Add("Embedded signer certificate public key does not match the local signature.");
                 return false;
             }
             return true;
@@ -229,14 +229,14 @@ public static class SnapshotVerifier
             var bcPub  = bcCert.GetPublicKey();
             if (!BouncyCastleLocalSigner.Verify(alg.Value, bcPub, canonicalData, signature))
             {
-                warnings.Add("Public Key des eingebetteten Signer-Certs passt nicht zur lokalen Signatur.");
+                warnings.Add("Embedded signer certificate public key does not match the local signature.");
                 return false;
             }
             return true;
         }
         catch (Exception ex)
         {
-            warnings.Add($"Signer-Cert-Bindung konnte nicht geprüft werden: {ex.Message}");
+            warnings.Add($"Failed to verify signer certificate binding: {ex.Message}");
             return false;
         }
     }
@@ -280,16 +280,16 @@ public static class SnapshotVerifier
     }
 }
 
-/// <summary>Optionen für die Verifikation eines Signed Snapshot.</summary>
+/// <summary>Options for verifying a signed snapshot.</summary>
 public sealed class VerifyOptions
 {
-    /// <summary>Optionaler expliziter Hash-Algorithmus für das TSA-Token; <c>null</c> erkennt den Algorithmus aus dem Token.</summary>
+    /// <summary>Optional explicit hash algorithm for the TSA token; <c>null</c> auto-detects from the token OID.</summary>
     public HashAlgorithmName?           TsaHashAlgorithm      { get; set; }
     public X509Certificate2Collection?  TsaTrustAnchors       { get; set; }
     public X509Certificate2Collection?  TsaExtraCandidates    { get; set; }
     public bool                         CheckTsaRevocation    { get; set; } = false;
 
-    /// <summary>Optionale Trust-Anchors zur Validierung der Signer-Zertifikatskette.</summary>
+    /// <summary>Optional trust anchors for validating the signer certificate chain.</summary>
     public X509Certificate2Collection?  SignerTrustAnchors    { get; set; }
     public X509Certificate2Collection?  SignerExtraCandidates { get; set; }
     public bool                         CheckSignerRevocation { get; set; } = false;

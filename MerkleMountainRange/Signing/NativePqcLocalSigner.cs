@@ -5,9 +5,9 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Nativer .NET-11-Signer für Post-Quantum-Algorithmen auf Basis von
-/// <see cref="MLDsa"/> (FIPS 204) und <see cref="SlhDsa"/> (FIPS 205).
-/// Für plattformunabhängiges Fallback siehe <see cref="LocalSignerFactory"/> und <see cref="BouncyCastleLocalSigner"/>.
+/// Native .NET 11 signer for Post-Quantum algorithms backed by
+/// <see cref="MLDsa"/> (FIPS 204) and <see cref="SlhDsa"/> (FIPS 205).
+/// For cross-platform fallback see <see cref="LocalSignerFactory"/> and <see cref="BouncyCastleLocalSigner"/>.
 /// </summary>
 public sealed class NativePqcLocalSigner : ILocalSigner, IDisposable
 {

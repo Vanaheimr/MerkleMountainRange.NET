@@ -1,23 +1,23 @@
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Hash-Funktion mit Domain-Separation für die vier MMR-Hash-Rollen:
-/// Leaf, Internal, Bag (zwei Peaks zusammenfalten), Root (Größe binden).
+/// Hash function with domain separation for the four MMR hashing roles:
+/// Leaf, Internal, Bag (folding two peaks), and Root (binding the MMR size).
 /// </summary>
 public interface IMmrHasher
 {
-    /// <summary>Länge eines Hashes in Bytes.</summary>
+    /// <summary>Digest length in bytes.</summary>
     int HashSize { get; }
 
-    /// <summary>Hash für ein Blatt an gegebener 1-basierter Position.</summary>
+    /// <summary>Computes the hash for a leaf at the given 1-based position.</summary>
     byte[] HashLeaf(long position, ReadOnlySpan<byte> data);
 
-    /// <summary>Hash für einen inneren Knoten an gegebener 1-basierter Position.</summary>
+    /// <summary>Computes the hash for an internal node at the given 1-based position.</summary>
     byte[] HashInternal(long position, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right);
 
-    /// <summary>Hash für das paarweise Falten zweier Peaks beim Bagging.</summary>
+    /// <summary>Computes the hash when folding two peaks during bagging.</summary>
     byte[] HashBag(long mmrSize, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right);
 
-    /// <summary>Finalisiert den gebaggten Wert zur MMR-Wurzel und bindet die Größe.</summary>
+    /// <summary>Finalizes the bagged peak hash into the MMR root, binding the size.</summary>
     byte[] HashRoot(long mmrSize, ReadOnlySpan<byte> bagged);
 }

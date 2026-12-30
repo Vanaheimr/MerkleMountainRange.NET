@@ -5,9 +5,9 @@ namespace Vanaheimr.Mmr;
 public static class Program
 {
     /// <summary>
-    /// Einstiegspunkt für die Vanaheimr.Mmr CLI.
+    /// Entry point for the Vanaheimr.Mmr CLI.
     /// </summary>
-    /// <param name="args">Kommandozeilenargumente.</param>
+    /// <param name="args">Command-line arguments.</param>
     public static async Task<int> Main(string[] args)
     {
         bool verbose = CliArgs.HasFlag(args, "--verbose");
@@ -41,9 +41,8 @@ public static class Program
     }
 
     /// <summary>
-    /// Findet das erste Subcommand-Token auch dann, wenn globale Flags
-    /// (--json, --quiet, --verbose) vorangestellt wurden, und behält diese Flags
-    /// für das Subcommand bei.
+    /// Extracts the first subcommand token even when global flags
+    /// (--json, --quiet, --verbose) precede it, preserving those flags for the subcommand.
     /// </summary>
     internal static (string? Command, string[] SubArgs) ExtractCommand(string[] args)
     {

@@ -1,8 +1,8 @@
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Append-only Speicher für MMR-Knoten-Hashes, indiziert über die
-/// 1-basierte Position. Keine Lücken erlaubt – die MMR ist im Positionsraum dicht.
+/// Append-only storage for MMR node hashes, indexed by 1-based position.
+/// No gaps are allowed; the MMR is dense in position space.
 /// </summary>
 public interface IMmrStore : IDisposable
 {
@@ -13,4 +13,10 @@ public interface IMmrStore : IDisposable
     byte[] Get(long position);
     void Get(long position, Span<byte> destination);
     void Flush();
+
+    /// <summary>
+    /// Truncates the store to a smaller valid size (<paramref name="newSize"/> &lt;= <see cref="Size"/>) for crash recovery.
+    /// </summary>
+    void Truncate(long newSize)
+        => throw new NotSupportedException($"{GetType().Name} does not support Truncate.");
 }

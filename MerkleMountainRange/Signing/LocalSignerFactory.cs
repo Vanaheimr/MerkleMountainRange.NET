@@ -4,15 +4,15 @@ using System.Security.Cryptography.X509Certificates;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Factory zum Erzeugen und Laden lokaler Signer (ECDSA, EdDSA, PQC) mit
-/// konfigurierbarem <see cref="PqcBackend"/> (nativ .NET mit BouncyCastle-Fallback).
+/// Factory for generating and loading local signers (ECDSA, EdDSA, PQC) with a
+/// configurable <see cref="PqcBackend"/> (native .NET with BouncyCastle fallback).
 /// </summary>
 public static class LocalSignerFactory
 {
     /// <summary>
-    /// Erzeugt ein neues Schlüsselpaar für <paramref name="algorithm"/>.
-    /// Bei PQC-Algorithmen wird entsprechend <paramref name="pqcBackend"/>
-    /// nativ .NET (<see cref="NativePqcLocalSigner"/>) oder <see cref="BouncyCastleLocalSigner"/> verwendet.
+    /// Generates a new keypair for <paramref name="algorithm"/>.
+    /// For PQC algorithms, selects native .NET (<see cref="NativePqcLocalSigner"/>) or
+    /// <see cref="BouncyCastleLocalSigner"/> according to <paramref name="pqcBackend"/>.
     /// </summary>
     public static ILocalSigner Generate(
         SignatureAlgorithm algorithm,
@@ -34,9 +34,9 @@ public static class LocalSignerFactory
     }
 
     /// <summary>
-    /// Lädt einen Signer aus einer PEM-Private-Key-Datei.
-    /// Bei PQC-Algorithmen wird gemäß <paramref name="pqcBackend"/> zuerst der native .NET-Pfad
-    /// versucht und im Modus <see cref="PqcBackend.Auto"/> transparent auf BouncyCastle zurückgefallen.
+    /// Loads a signer from a PEM private key file.
+    /// For PQC algorithms, tries the native .NET path first according to <paramref name="pqcBackend"/>
+    /// and transparently falls back to BouncyCastle in <see cref="PqcBackend.Auto"/> mode.
     /// </summary>
     public static ILocalSigner LoadFromPem(
         string              privatePemPath,
@@ -75,21 +75,21 @@ public static class LocalSignerFactory
             return BouncyCastleLocalSigner.LoadFromPem(privatePemPath, publicPemPath, certDer);
         }
 
-        // Ohne expliziten Algorithmus: nativ PQC (falls gewünscht/unterstützt) -> BouncyCastle -> ECDSA
+        // Without explicit algorithm: native PQC (if requested/supported) -> BouncyCastle -> ECDSA
         if (pqcBackend == PqcBackend.Native)
             return NativePqcLocalSigner.LoadFromPem(privatePemPath, null, certDer);
 
         if (pqcBackend == PqcBackend.Auto)
         {
             try { return NativePqcLocalSigner.LoadFromPem(privatePemPath, null, certDer); }
-            catch { /* kein nativer PQC-Key oder nicht unterstützt */ }
+            catch { /* not a native PQC key or unsupported */ }
         }
 
         try { return BouncyCastleLocalSigner.LoadFromPem(privatePemPath, publicPemPath, certDer); }
         catch { return EcdsaLocalSigner.LoadFromPem(privatePemPath, certPemPath: certPemPath); }
     }
 
-    /// <summary>Exportiert den PKCS#8 Private Key eines erzeugten lokalen Signers als PEM.</summary>
+    /// <summary>Exports the PKCS#8 private key of a local signer as PEM.</summary>
     public static string ExportPrivateKeyPem(ILocalSigner signer) => signer switch
     {
         EcdsaLocalSigner        ec   => ec.ExportPrivateKeyPem(),
@@ -98,7 +98,7 @@ public static class LocalSignerFactory
         _ => throw new NotSupportedException($"Signer type {signer.GetType().Name} does not support PEM export."),
     };
 
-    /// <summary>Exportiert den SPKI Public Key eines erzeugten lokalen Signers als PEM.</summary>
+    /// <summary>Exports the SPKI public key of a local signer as PEM.</summary>
     public static string ExportPublicKeyPem(ILocalSigner signer) => signer switch
     {
         EcdsaLocalSigner        ec   => ec.ExportPublicKeyPem(),

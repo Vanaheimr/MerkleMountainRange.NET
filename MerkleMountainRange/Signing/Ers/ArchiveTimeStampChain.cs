@@ -1,9 +1,7 @@
 namespace Vanaheimr.Mmr.Signing.Ers;
 
 /// <summary>
-/// Eine Chain gemäß RFC 4998: SEQUENCE OF ArchiveTimeStamp.
-/// Alle ATS innerhalb der Chain verwenden denselben Hash-Algorithmus
-/// (festgelegt durch das digestAlgorithms-Element des EvidenceRecord
-/// an gleichem Index).
+/// A chain according to RFC 4998: SEQUENCE OF ArchiveTimeStamp.
+/// All ATS entries within a chain share the same digest algorithm.
 /// </summary>
 public sealed record ArchiveTimeStampChain(IReadOnlyList<ArchiveTimeStamp> ArchiveTimeStamps);

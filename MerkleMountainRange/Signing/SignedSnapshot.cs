@@ -4,8 +4,8 @@ using System.Text;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Snapshot mit lokaler Signatur und optionalem RFC 3161 Timestamp-Token.
-/// Wire-Format: Big-Endian, length-prefixed, magic "VHRSGN01".
+/// Snapshot with local signature and optional RFC 3161 timestamp token.
+/// Wire format: Big-Endian, length-prefixed, magic "VHRSGN01".
 /// </summary>
 public sealed record SignedSnapshot(
     SnapshotRecord Record,

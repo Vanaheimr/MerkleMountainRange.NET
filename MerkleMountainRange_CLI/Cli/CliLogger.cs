@@ -7,9 +7,8 @@ internal static class CliLogger
     private static ILoggerFactory? _factory;
 
     /// <summary>
-    /// Erzeugt eine LoggerFactory passend zu den globalen CLI-Flags.
-    /// --json schaltet menschenlesbare Console-Logs aus (stderr-only Warnings),
-    /// damit stdout für strukturiertes JSON freibleibt.
+    /// Creates an <see cref="ILoggerFactory"/> configured according to global CLI flags.
+    /// In --json mode, logs are routed exclusively to stderr (Warning+) so stdout stays clean for JSON.
     /// </summary>
     public static ILoggerFactory Create(string[] args)
     {
@@ -28,8 +27,7 @@ internal static class CliLogger
             builder.SetMinimumLevel(minLevel);
             if (json)
             {
-                // Im JSON-Modus loggen wir nur nach stderr und nur Warnungen+,
-                // damit stdout sauber bleibt für die strukturierte Ausgabe.
+                // In JSON mode, log only warnings+ to stderr so stdout stays clean for structured output.
                 builder.AddConsole(o =>
                 {
                     o.LogToStandardErrorThreshold = LogLevel.Trace;

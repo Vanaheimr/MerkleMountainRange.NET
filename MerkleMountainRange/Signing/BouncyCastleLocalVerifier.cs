@@ -13,7 +13,7 @@ public sealed class BouncyCastleLocalVerifier : ILocalVerifier
     {
         ArgumentNullException.ThrowIfNull(publicKey);
         if (!SignatureAlgorithmInfo.IsBouncyCastle(algorithm))
-            throw new ArgumentException($"{algorithm} ist nicht über BouncyCastle abgedeckt.", nameof(algorithm));
+            throw new ArgumentException($"{algorithm} is not supported by the BouncyCastle verifier.", nameof(algorithm));
 
         _publicKey = publicKey;
         _algorithm = algorithm;

@@ -1,6 +1,6 @@
 namespace Vanaheimr.Mmr;
 
-/// <summary>In-Memory Store für Tests und eingebettete Szenarien.</summary>
+/// <summary>In-memory store for tests and embedded scenarios.</summary>
 public sealed class InMemoryMmrStore : IMmrStore
 {
     private readonly List<byte[]> _hashes = new();
@@ -37,6 +37,15 @@ public sealed class InMemoryMmrStore : IMmrStore
     }
 
     public void Flush() { /* no-op */ }
+
+    public void Truncate(long newSize)
+    {
+        if (newSize < 0 || newSize > _hashes.Count)
+            throw new ArgumentOutOfRangeException(nameof(newSize));
+        int target = (int)newSize;
+        if (target < _hashes.Count)
+            _hashes.RemoveRange(target, _hashes.Count - target);
+    }
 
     public void Dispose() => _hashes.Clear();
 

@@ -1,9 +1,9 @@
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Optionale Parameter für einen Append.  Wenn <see cref="ProducerId"/> gesetzt ist,
-/// nutzt SecureLog Replay-Schutz: doppelte (ProducerId, ProducerSequence)-Paare
-/// liefern den existierenden AppendResult zurück, ohne neu zu schreiben.
+/// Optional parameters for an append operation. When <see cref="ProducerId"/> is set,
+/// SecureLog enables replay protection: duplicate (ProducerId, ProducerSequence) pairs
+/// return the existing AppendResult without writing a new entry.
 /// </summary>
 public sealed record AppendOptions(
     string?  ProducerId       = null,

@@ -1,19 +1,19 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Asynchroner Appender mit Batch-Flush und Backpressure.
-/// Producer enqueuen ihre Payloads; ein einzelner Worker-Task drained den Channel,
-/// schreibt einen Batch in <see cref="SecureLog"/> ohne Flush, und ruft am Ende
-/// einen einzigen Flush für den ganzen Batch. Jeder Producer bekommt seinen
-/// <see cref="AppendResult"/> erst, wenn sein Eintrag durabel auf Disk steht.
+/// Asynchronous appender with batch flushing and backpressure.
+/// Producers enqueue payloads; a single worker task drains the channel,
+/// writes a batch to <see cref="SecureLog"/> without flushing, and issues a single
+/// flush for the entire batch. Each producer receives its <see cref="AppendResult"/>
+/// only after its entry is durable on disk.
 ///
-/// FlushBarrier-Mechanik: monoton steigende Sequenznummern (_nextSeq) plus
-/// lückenlose Abschluss-Watermark (_completedWatermark). FlushAsync wartet,
-/// bis alle Einträge &lt;= threshold vollständig abgeschlossen (inkl. Task-Status)
-/// und geflusht sind.
+/// FlushBarrier mechanism: monotonically increasing sequence numbers (_nextSeq) plus
+/// a contiguous completion watermark (_completedWatermark). FlushAsync waits until
+/// all entries &lt;= threshold are fully completed (including Task status) and flushed.
 /// </summary>
 public sealed class AsyncSecureLog : IAsyncDisposable
 {
@@ -23,9 +23,10 @@ public sealed class AsyncSecureLog : IAsyncDisposable
     private readonly Task                            _workerTask;
     private readonly CancellationTokenSource         _shutdown = new();
     private readonly int                             _maxBatchSize;
+    private readonly ILogger?                        _logger;
     private          int                             _disposed;
 
-    // FlushBarrier-Zustand (Watermark + Out-of-Order-Menge für abgebrochene/überholende Writes)
+    // FlushBarrier state (watermark + out-of-order set for canceled/overtaking writes)
     private          long                            _nextSeq;
     private          long                            _completedWatermark;
     private readonly Lock                            _flushLock = new();
@@ -38,17 +39,20 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         Func<long>?    timestampSource  = null,
         FrameFormat?   frameFormat      = null,
         int            channelCapacity  = 8192,
-        int            maxBatchSize     = 256)
+        int            maxBatchSize     = 256,
+        int            maxReplayEntries = 0,
+        ILogger?       logger           = null)
     {
-        var log = SecureLog.Open(directory, hasher, timestampSource, frameFormat);
-        return new AsyncSecureLog(log, ownsLog: true, channelCapacity, maxBatchSize);
+        var log = SecureLog.Open(directory, hasher, timestampSource, frameFormat, maxReplayEntries, logger);
+        return new AsyncSecureLog(log, ownsLog: true, channelCapacity, maxBatchSize, logger);
     }
 
     public AsyncSecureLog(
         SecureLog log,
         bool      ownsLog          = false,
         int       channelCapacity  = 8192,
-        int       maxBatchSize     = 256)
+        int       maxBatchSize     = 256,
+        ILogger?  logger           = null)
     {
         ArgumentNullException.ThrowIfNull(log);
         if (channelCapacity < 1)  throw new ArgumentOutOfRangeException(nameof(channelCapacity));
@@ -57,6 +61,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         _log          = log;
         _ownsLog      = ownsLog;
         _maxBatchSize = maxBatchSize;
+        _logger       = logger;
         _channel      = Channel.CreateBounded<PendingAppend>(
             new BoundedChannelOptions(channelCapacity)
             {
@@ -97,7 +102,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         if (_channel.Writer.TryWrite(pending))
             return new ValueTask<AppendResult>(pending.Tcs.Task);
 
-        // Channel voll oder geschlossen: asynchron nachschreiben, ohne den Task-Wrapper zu verdoppeln
+        // Channel full or closed: write asynchronously without double-wrapping the returned task
         _ = WriteSlowAsync(pending, cancellationToken);
         return new ValueTask<AppendResult>(pending.Tcs.Task);
     }
@@ -141,7 +146,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
             yield return await inflight.Dequeue().ConfigureAwait(false);
     }
 
-    /// <summary>Erzwingt Flush aller bereits enqueueten Einträge — watermark-basierte Barrier.</summary>
+    /// <summary>Forces flushing of all previously enqueued entries via a watermark barrier.</summary>
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
         long threshold = Volatile.Read(ref _nextSeq);
@@ -151,7 +156,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_flushLock)
         {
-            // Nochmal prüfen unter Lock, gegen Race
+            // Re-check under lock to prevent races
             completed = Volatile.Read(ref _completedWatermark);
             if (completed >= threshold) return Task.CompletedTask;
             _pendingFlushes.AddLast((threshold, tcs));
@@ -198,6 +203,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            _logger?.LogError(ex, "AsyncSecureLog: batch write/flush failed for {Count} entries.", batch.Count);
             for (int i = 0; i < batch.Count; i++)
             {
                 batch[i].DisposeCancellation();
@@ -207,8 +213,8 @@ public sealed class AsyncSecureLog : IAsyncDisposable
             return;
         }
 
-        // Alle TaskCompletionSources werden synchron auf Completed gesetzt,
-        // BEVOR die Flush-Barriers aufgelöst werden.
+        // Transition all TaskCompletionSources synchronously to Completed
+        // BEFORE resolving flush barriers.
         for (int i = 0; i < batch.Count; i++)
         {
             batch[i].DisposeCancellation();
@@ -292,7 +298,7 @@ public sealed class AsyncSecureLog : IAsyncDisposable
         try { await _workerTask.ConfigureAwait(false); }
         catch { /* logged via individual TCS already */ }
 
-        // Pending Flush-Barriers absägen
+        // Cancel pending flush barriers
         List<TaskCompletionSource>? canceled = null;
         lock (_flushLock)
         {

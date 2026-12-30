@@ -84,7 +84,7 @@ public class CliTests
         Assert.That(File.Exists(privPath), Is.True);
         Assert.That(File.Exists(pubPath), Is.True);
 
-        // 2) Sign (auch für ML-DSA-65 ohne --public-key dank automatischer Key-Ableitung)
+        // 2) Sign (works for ML-DSA-65 without --public-key via automatic key derivation)
         int signRc = await Program.Main([
             "sign", logDir,
             "--algorithm", algorithm,
@@ -96,7 +96,7 @@ public class CliTests
         ]);
         Assert.That(signRc, Is.EqualTo(0));
 
-        // 3) Verify mit vorangestelltem --json Flag
+        // 3) Verify with leading --json flag
         string verifyJson = await CaptureStdoutAsync(async () =>
         {
             int rc = await Program.Main(["--json", "verify", logDir, "--snapshot", snapPath, "--public-key", pubPath]);
@@ -112,7 +112,7 @@ public class CliTests
             });
         }
 
-        // 4) Verify-Snapshot mit --json vor dem Dateipfad
+        // 4) Verify-Snapshot with --json before the file path
         string snapJson = await CaptureStdoutAsync(async () =>
         {
             int rc = await Program.Main(["verify-snapshot", "--json", snapPath, "--public-key", pubPath]);
@@ -127,7 +127,7 @@ public class CliTests
             });
         }
 
-        // 5) Manipulation in log.dat -> verify muss Exit-Code 1 liefern
+        // 5) Tampering in log.dat -> verify must return exit code 1
         string logFile = Path.Combine(logDir, "log.dat");
         byte[] raw = File.ReadAllBytes(logFile);
         raw[^1] ^= 0xFF;

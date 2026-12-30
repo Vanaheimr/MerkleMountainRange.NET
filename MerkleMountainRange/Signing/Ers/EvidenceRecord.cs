@@ -6,13 +6,13 @@ using AlgorithmIdentifier = Org.BouncyCastle.Asn1.X509.AlgorithmIdentifier;
 namespace Vanaheimr.Mmr.Signing.Ers;
 
 /// <summary>
-/// Standardkonformer Evidence Record nach RFC 4998 für Long-Term-Validation:
+/// Standards-compliant Evidence Record according to RFC 4998 for long-term validation:
 /// <list type="bullet">
-///   <item>Time-Stamp-Renewal (RFC 4998 §5.1): <c>H(prev_TST_der)</c> wird neu gestempelt.</item>
-///   <item>Hash-Tree-Renewal (RFC 4998 §5.2): <c>h_seq = H_new(DER(ArchiveTimeStampSequence_alt))</c>
-///   und <c>h_data = H_new(originalData)</c> werden als binär sortierter <c>PartialHashtree</c>
-///   in <c>reducedHashtree [2]</c> abgelegt und ihr Wurzel-Hash
-///   <c>H_new(sort(h_data, h_seq)[0] || sort(h_data, h_seq)[1])</c> vom TSA gestempelt.</item>
+///   <item>Time-stamp renewal (RFC 4998 §5.1): timestamps <c>H(prev_TST_der)</c>.</item>
+///   <item>Hash-tree renewal (RFC 4998 §5.2): computes <c>h_seq = H_new(DER(prevArchiveTimeStampSequence))</c>
+///   and <c>h_data = H_new(originalData)</c>, stores them as a binary-sorted <c>PartialHashtree</c>
+///   in <c>reducedHashtree [2]</c>, and timestamps the root hash
+///   <c>H_new(sort(h_data, h_seq)[0] || sort(h_data, h_seq)[1])</c>.</item>
 /// </list>
 /// </summary>
 public sealed class EvidenceRecord
@@ -43,11 +43,11 @@ public sealed class EvidenceRecord
     public IReadOnlyList<ArchiveTimeStampChain> Chains              => _chains;
     public IReadOnlyList<DerObjectIdentifier>   DigestAlgorithmOids => _chainDigestOids;
 
-    // ---------------- Konstruktion ----------------
+    // ---------------- Construction ----------------
 
     /// <summary>
-    /// Erstellt einen EvidenceRecord aus einem bereits signierten Snapshot,
-    /// der ein RFC 3161 Token enthält. Der vorhandene TST wird zum ersten ATS.
+    /// Creates an EvidenceRecord from an already signed snapshot containing an RFC 3161 token,
+    /// promoting the embedded TST as the initial ATS.
     /// </summary>
     public static EvidenceRecord FromSignedSnapshot(SignedSnapshot signed, HashAlgorithmName chainHashAlgorithm)
     {
@@ -61,7 +61,7 @@ public sealed class EvidenceRecord
     }
 
     /// <summary>
-    /// Erstellt einen EvidenceRecord direkt aus Daten plus frischem TSA-Aufruf.
+    /// Creates an EvidenceRecord directly from raw data via a fresh TSA request.
     /// </summary>
     public static async Task<EvidenceRecord> CreateAsync(
         byte[]                  originalData,
@@ -85,8 +85,8 @@ public sealed class EvidenceRecord
     // ---------------- Renewal ----------------
 
     /// <summary>
-    /// Time-Stamp-Renewal (RFC 4998 §5.1): hash(letzter TST in der letzten Chain) wird neu gestempelt
-    /// und an die letzte Chain angehängt. Algorithmus bleibt erhalten.
+    /// Time-stamp renewal (RFC 4998 §5.1): timestamps hash(last TST in the latest chain)
+    /// and appends it to the latest chain using the same digest algorithm.
     /// </summary>
     public async Task<EvidenceRecord> RenewTimestampAsync(
         Rfc3161TimestampClient  tsa,
@@ -107,7 +107,7 @@ public sealed class EvidenceRecord
     }
 
     /// <summary>
-    /// Fügt ein bereits erstelltes Time-Stamp-Renewal-Token an die letzte Chain an.
+    /// Appends a pre-issued time-stamp renewal token to the latest chain.
     /// </summary>
     public EvidenceRecord AppendTimestampRenewal(byte[] newTimeStampTokenDer)
     {
@@ -125,10 +125,10 @@ public sealed class EvidenceRecord
     }
 
     /// <summary>
-    /// Hash-Tree-Renewal nach RFC 4998 §5.2: startet eine neue Chain mit (typischerweise stärkerem)
-    /// Hash-Algorithmus. Berechnet <c>h_seq = H_new(DER(bisherige ArchiveTimeStampSequence))</c> und
-    /// <c>h_data = H_new(originalData)</c>, baut daraus den sortierten 1-Ebenen-<c>reducedHashtree</c>
-    /// und lässt dessen Wurzel-Hash vom TSA stempeln.
+    /// Hash-tree renewal according to RFC 4998 §5.2: starts a new chain with a (typically stronger)
+    /// digest algorithm. Computes <c>h_seq = H_new(DER(previous ArchiveTimeStampSequence))</c> and
+    /// <c>h_data = H_new(originalData)</c>, builds the sorted 1-level <c>reducedHashtree</c>,
+    /// and timestamps its root hash.
     /// </summary>
     public async Task<EvidenceRecord> RenewHashAlgorithmAsync(
         byte[]                   originalData,
@@ -149,8 +149,8 @@ public sealed class EvidenceRecord
     }
 
     /// <summary>
-    /// Berechnet den zu stempelnden Root-Hash und den zugehörigen RFC-4998-§5.2-<c>reducedHashtree</c>
-    /// für ein Hash-Tree-Renewal. Nützlich auch für eigene/asynchrone TSA-Signierpfade und Tests.
+    /// Computes the root hash to timestamp and the corresponding RFC 4998 §5.2 <c>reducedHashtree</c>
+    /// for a hash-tree renewal. Also useful for custom/async TSA signing flows and tests.
     /// </summary>
     public (byte[] RootHash, IReadOnlyList<IReadOnlyList<byte[]>> ReducedHashtree) PrepareHashTreeRenewal(
         ReadOnlySpan<byte> originalData,
@@ -168,8 +168,8 @@ public sealed class EvidenceRecord
     }
 
     /// <summary>
-    /// Hängt eine neue Hash-Tree-Renewal-Chain mit dem über <see cref="PrepareHashTreeRenewal"/>
-    /// erzeugten <c>reducedHashtree</c> und dem zugehörigen TSA-Token an.
+    /// Appends a new hash-tree renewal chain using the <c>reducedHashtree</c> from
+    /// <see cref="PrepareHashTreeRenewal"/> and the issued TSA token.
     /// </summary>
     public EvidenceRecord AppendHashTreeRenewal(
         byte[]                                newTimeStampTokenDer,
@@ -188,7 +188,7 @@ public sealed class EvidenceRecord
         return new EvidenceRecord(newChains, newOids);
     }
 
-    // ---------------- Verifikation ----------------
+    // ---------------- Verification ----------------
 
     public sealed record VerificationDetail(
         int                   ChainIndex,
@@ -198,9 +198,9 @@ public sealed class EvidenceRecord
         IReadOnlyList<string> Warnings);
 
     /// <summary>
-    /// Verifiziert die gesamte Evidence-Kette gemäß RFC 4998 §4.2 / §5.1 / §5.2 gegen die Original-Daten.
-    /// Prüft Hash-Bäume, Bindung der vorherigen <c>ArchiveTimeStampSequence</c>, TSA-Signaturen,
-    /// Zeitstempel-Monotonie und Renewal vor Ablauf des vorherigen TSA-Zertifikats.
+    /// Verifies the entire evidence chain against the original data according to RFC 4998 §4.2 / §5.1 / §5.2.
+    /// Checks hash trees, binding of the previous <c>ArchiveTimeStampSequence</c>, TSA signatures,
+    /// timestamp monotonicity, and renewal prior to the previous TSA certificate's expiration.
     /// </summary>
     public bool Verify(byte[] originalData, out List<VerificationDetail> details, ErsVerifyOptions? options = null)
     {
@@ -234,15 +234,15 @@ public sealed class EvidenceRecord
                 }
                 else if (j == 0)
                 {
-                    // RFC 4998 §5.2 Hash-Tree-Renewal:
-                    // Sowohl originalData als auch DER(bisherige ArchiveTimeStampSequence) müssen gebunden sein.
+                    // RFC 4998 §5.2 hash-tree renewal:
+                    // Both originalData and DER(previous ArchiveTimeStampSequence) must be bound.
                     byte[] prevSeqDer = EncodeArchiveTimeStampSequence(_chains, _chainDigestOids, i);
                     byte[] hSeq       = Rfc3161TimestampClient.HashData(prevSeqDer,   atsHashAlg);
                     byte[] hData      = Rfc3161TimestampClient.HashData(originalData, atsHashAlg);
 
                     if (ats.ReducedHashtree is null || ats.ReducedHashtree.Count == 0)
                     {
-                        atsWarnings.Add("RFC 4998 §5.2 Hash-Tree-Renewal erfordert einen reducedHashtree.");
+                        atsWarnings.Add("RFC 4998 §5.2 hash-tree renewal requires a reducedHashtree.");
                         expectedRootHash = Array.Empty<byte>();
                         treeValid        = false;
                     }
@@ -251,15 +251,15 @@ public sealed class EvidenceRecord
                         treeValid = ReduceHashTree(hData, ats.ReducedHashtree, atsHashAlg, out expectedRootHash, atsWarnings);
                         if (treeValid && !ContainsHashInTree(ats.ReducedHashtree, hSeq))
                         {
-                            atsWarnings.Add("Hash der vorherigen ArchiveTimeStampSequence fehlt im reducedHashtree.");
+                            atsWarnings.Add("Hash of previous ArchiveTimeStampSequence is missing from reducedHashtree.");
                             treeValid = false;
                         }
                     }
                 }
                 else
                 {
-                    // RFC 4998 §5.1 Time-Stamp-Renewal innerhalb derselben Chain:
-                    // Datenobjekt ist das DER-codierte vorherige TimeStampToken.
+                    // RFC 4998 §5.1 time-stamp renewal within the same chain:
+                    // Data object is the DER-encoded previous TimeStampToken.
                     byte[] prevTst = chain.ArchiveTimeStamps[j - 1].TimeStampToken;
                     byte[] hPrev   = Rfc3161TimestampClient.HashData(prevTst, atsHashAlg);
                     treeValid = ReduceHashTree(hPrev, ats.ReducedHashtree, atsHashAlg, out expectedRootHash, atsWarnings);
@@ -286,14 +286,14 @@ public sealed class EvidenceRecord
                 {
                     if (ok && prevTimestamp is { } pt && ts < pt)
                     {
-                        atsWarnings.Add($"ATS-Zeitstempel {ts:O} liegt vor dem vorherigen Zeitstempel {pt:O}.");
+                        atsWarnings.Add($"ATS timestamp {ts:O} precedes previous timestamp {pt:O}.");
                         ok = false;
                     }
 
                     if (ok && prevSignerNotAfter is { } prevExpiry && ts > prevExpiry)
                     {
                         atsWarnings.Add(
-                            $"Renewal-Zeitstempel {ts:O} liegt nach Ablauf des vorherigen TSA-Zertifikats ({prevExpiry:O}).");
+                            $"Renewal timestamp {ts:O} is after expiration of previous TSA certificate ({prevExpiry:O}).");
                         ok = false;
                     }
 
@@ -332,17 +332,17 @@ public sealed class EvidenceRecord
             var partial = reducedHashtree[level];
             if (partial.Count == 0)
             {
-                warnings.Add($"PartialHashtree auf Ebene {level} ist leer.");
+                warnings.Add($"PartialHashtree at level {level} is empty.");
                 rootHash = Array.Empty<byte>();
                 return false;
             }
 
             if (level == 0)
             {
-                // RFC 4998 §4.2: Ebene 0 muss den Hash des Datenobjekts enthalten
+                // RFC 4998 §4.2: level 0 must contain the data object hash
                 if (!ContainsHash(partial, current))
                 {
-                    warnings.Add("Hash des Datenobjekts ist nicht in PartialHashtree[0] enthalten.");
+                    warnings.Add("Data object hash is not present in PartialHashtree[0].");
                     rootHash = Array.Empty<byte>();
                     return false;
                 }
@@ -351,7 +351,7 @@ public sealed class EvidenceRecord
             }
             else
             {
-                // Höhere Ebenen enthalten den/die Geschwister-Hashes (oder bereits current inkl. Geschwistern)
+                // Higher levels contain sibling hashes (or current alongside its siblings)
                 var combined = new List<byte[]>(partial.Count + 1);
                 bool alreadyIncluded = false;
                 foreach (var h in partial)
@@ -413,15 +413,15 @@ public sealed class EvidenceRecord
 
     // ---------------- ASN.1 I/O (RFC 4998 IMPLICIT TAGS) ----------------
 
-    /// <summary>DER-Encoding nach RFC 4998 §4 (IMPLICIT TAGS).</summary>
+    /// <summary>DER encoding according to RFC 4998 §4 (IMPLICIT TAGS).</summary>
     public byte[] Encode()
     {
         var top = new Asn1EncodableVector
         {
-            new DerInteger(1) // version v1
+            DerInteger.ValueOf(1) // version v1
         };
 
-        // digestAlgorithms SEQUENCE OF AlgorithmIdentifier (dedupliziert nach Reihenfolge)
+        // digestAlgorithms SEQUENCE OF AlgorithmIdentifier (deduplicated preserving order)
         var seenOids = new HashSet<string>(StringComparer.Ordinal);
         var algsV    = new Asn1EncodableVector();
         foreach (var oid in _chainDigestOids)
@@ -431,7 +431,7 @@ public sealed class EvidenceRecord
         }
         top.Add(new DerSequence(algsV));
 
-        // (Optional [0] cryptoInfos und [1] encryptionInfo ausgelassen)
+        // (Optional [0] cryptoInfos and [1] encryptionInfo omitted)
 
         // archiveTimeStampSequence
         top.Add(BuildArchiveTimeStampSequence(_chains, _chainDigestOids, _chains.Count));
@@ -461,8 +461,8 @@ public sealed class EvidenceRecord
             {
                 var atsV = new Asn1EncodableVector();
 
-                // [0] IMPLICIT AlgorithmIdentifier OPTIONAL (nur schreiben wenn am ATS vorhanden,
-                // damit beim Re-Encoding externer ERs ohne [0] die DER-Bytes unverändert bleiben)
+                // [0] IMPLICIT AlgorithmIdentifier OPTIONAL (only write when present on ATS so
+                // re-encoding external ERs without [0] preserves DER bytes verbatim)
                 if (ats.DigestAlgorithmOid is not null)
                     atsV.Add(new DerTaggedObject(false, 0, new AlgorithmIdentifier(ats.DigestAlgorithmOid)));
 
@@ -508,7 +508,7 @@ public sealed class EvidenceRecord
             topLevelOids.Add(algId.Algorithm);
         }
 
-        // Letztes nicht-getaggtes Element ist archiveTimeStampSequence; [0]/[1] Optionals überspringen
+        // Final untagged element is archiveTimeStampSequence; skip optional [0]/[1] tags
         Asn1Sequence? atsSeqAsn = null;
         for (int idx = 2; idx < seq.Count; idx++)
         {
@@ -549,7 +549,7 @@ public sealed class EvidenceRecord
                             case 0: // [0] IMPLICIT AlgorithmIdentifier
                                 atsDigestOid = AlgorithmIdentifier.GetInstance(tagged, false).Algorithm;
                                 break;
-                            case 1: // [1] IMPLICIT Attributes (ignoriert)
+                            case 1: // [1] IMPLICIT Attributes (ignored)
                                 break;
                             case 2: // [2] IMPLICIT SEQUENCE OF PartialHashtree
                                 reducedTree = DecodeReducedHashtree(Asn1Sequence.GetInstance(tagged, false));
@@ -565,8 +565,8 @@ public sealed class EvidenceRecord
                 if (tstDer is null)
                     throw new InvalidDataException("ATS without timestamp ContentInfo.");
 
-                // Falls [0] digestAlgorithm fehlt, gemäß RFC 4998 §4.1 aus dem TSTInfo ableiten,
-                // aber atsDigestOid am ATS selbst unverändert lassen (verlustfreies Re-Encoding).
+                // If [0] digestAlgorithm is absent, derive per RFC 4998 §4.1 from TSTInfo
+                // while keeping atsDigestOid unchanged on the ATS for lossless re-encoding.
                 var derivedOid = atsDigestOid;
                 if (derivedOid is null && Rfc3161TimestampToken.TryDecode(tstDer, out var decodedTst, out _) && decodedTst is not null)
                 {
@@ -578,7 +578,7 @@ public sealed class EvidenceRecord
                 atsList.Add(new ArchiveTimeStamp(tstDer, atsDigestOid, reducedTree));
             }
 
-            // Fallback auf Top-Level digestAlgorithms (für Legacy-/Mock-Tokens ohne [0] und ohne CMS)
+            // Fallback to top-level digestAlgorithms (for legacy/mock tokens without [0] and without CMS)
             if (chainOid is null)
             {
                 if (cIdx < topLevelOids.Count)
@@ -616,9 +616,9 @@ public sealed class EvidenceRecord
     public        void           WriteToFile(string path)  => File.WriteAllBytes(path, Encode());
     public static EvidenceRecord ReadFromFile(string path) => Decode(File.ReadAllBytes(path));
 
-    // ---------------- Hash-Algorithmus-Mapping ----------------
+    // ---------------- Hash algorithm mapping ----------------
 
-    // OIDs aus NIST CSOR / RFC 5754
+    // OIDs from NIST CSOR / RFC 5754
     private static readonly DerObjectIdentifier OidSha256   = new("2.16.840.1.101.3.4.2.1");
     private static readonly DerObjectIdentifier OidSha384   = new("2.16.840.1.101.3.4.2.2");
     private static readonly DerObjectIdentifier OidSha512   = new("2.16.840.1.101.3.4.2.3");

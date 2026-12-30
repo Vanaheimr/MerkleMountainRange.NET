@@ -71,7 +71,7 @@ public class AsyncSecureLogTests
         for (int i = 0; i < 100; i++)
             await log.EnqueueAsync(Encoding.UTF8.GetBytes($"y-{i}"));
 
-        // Mehrere Flush-Tasks parallel
+        // Multiple concurrent flush tasks
         var f1 = log.FlushAsync();
         var f2 = log.FlushAsync();
         var f3 = log.FlushAsync();
@@ -112,7 +112,7 @@ public class AsyncSecureLogTests
             if (i == 5) cts.Cancel();
         }
 
-        // Darf niemals deadlocken, auch wenn einzelne WriteSlowAsync-Calls abgebrochen wurden
+        // Must never deadlock even when individual WriteSlowAsync calls are canceled
         await log.FlushAsync();
 
         Assert.That(tasks.All(t => t.IsCompleted), Is.True);

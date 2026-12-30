@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Unterstützte Signatur-Algorithmen mit kanonischem Namen und OID.
+/// Supported signature algorithms with canonical names and OIDs.
 /// </summary>
 public enum SignatureAlgorithm
 {
@@ -19,7 +19,7 @@ public enum SignatureAlgorithm
     MlDsa65,
     MlDsa87,
 
-    // SLH-DSA (SPHINCS+), FIPS 205 — kleine Auswahl: Hash-based, hohe Sicherheit, große Signaturen
+    // SLH-DSA (SPHINCS+), FIPS 205 — hash-based, high security, larger signatures
     SlhDsaSha2_128s,
     SlhDsaSha2_128f,
     SlhDsaSha2_192s,
@@ -30,7 +30,7 @@ public enum SignatureAlgorithm
 
 public static class SignatureAlgorithmInfo
 {
-    // Klassisch
+    // Classical
     public const string OidEcdsaWithSha256 = "1.2.840.10045.4.3.2";
     public const string OidEcdsaWithSha384 = "1.2.840.10045.4.3.3";
     public const string OidEcdsaWithSha512 = "1.2.840.10045.4.3.4";
@@ -44,7 +44,7 @@ public static class SignatureAlgorithmInfo
     public const string OidMlDsa65 = "2.16.840.1.101.3.4.3.18";
     public const string OidMlDsa87 = "2.16.840.1.101.3.4.3.19";
 
-    // FIPS 205 — SLH-DSA (Stateless-Hash DSA, ehemals SPHINCS+)
+    // FIPS 205 — SLH-DSA (Stateless-Hash DSA, formerly SPHINCS+)
     public const string OidSlhDsaSha2_128s = "2.16.840.1.101.3.4.3.20";
     public const string OidSlhDsaSha2_128f = "2.16.840.1.101.3.4.3.21";
     public const string OidSlhDsaSha2_192s = "2.16.840.1.101.3.4.3.22";
@@ -111,8 +111,8 @@ public static class SignatureAlgorithmInfo
     public static bool IsPqc(SignatureAlgorithm alg) => IsMlDsa(alg) || IsSlhDsa(alg);
 
     /// <summary>
-    /// Liefert true, wenn das Betriebssystem den PQC-Algorithmus nativ über .NET
-    /// (<see cref="MLDsa"/> / <see cref="SlhDsa"/>) unterstützt.
+    /// Returns true if the operating system natively supports the PQC algorithm via .NET
+    /// (<see cref="MLDsa"/> / <see cref="SlhDsa"/>).
     /// </summary>
     public static bool IsNativePqcSupported(SignatureAlgorithm alg)
     {

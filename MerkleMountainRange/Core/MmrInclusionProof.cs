@@ -1,8 +1,8 @@
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Ein Inclusion-Proof beweist, dass ein Blatt mit gegebenem Daten-Hash an einer
-/// bestimmten Position in einer MMR der Größe <see cref="MmrSize"/> enthalten ist.
+/// An inclusion proof proves that a leaf with a given hash is contained at a
+/// specific position in an MMR of size <see cref="MmrSize"/>.
 /// </summary>
 public sealed record MmrInclusionProof(
     long LeafIndex,

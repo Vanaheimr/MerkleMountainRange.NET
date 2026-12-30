@@ -7,7 +7,7 @@ using Org.BouncyCastle.Crypto.Digests;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// HTTP-Client für eine RFC 3161 Timestamp Authority.
+/// HTTP client for an RFC 3161 Timestamp Authority.
 /// </summary>
 public sealed class Rfc3161TimestampClient : IDisposable
 {
@@ -24,8 +24,8 @@ public sealed class Rfc3161TimestampClient : IDisposable
     }
 
     /// <summary>
-    /// Fordert ein Timestamp-Token für <paramref name="data"/> an.
-    /// Liefert das DER-codierte TimeStampToken (CMS SignedData / ContentInfo).
+    /// Requests a timestamp token for <paramref name="data"/>.
+    /// Returns the DER-encoded TimeStampToken (CMS SignedData / ContentInfo).
     /// </summary>
     public Task<byte[]> RequestTokenAsync(
         ReadOnlyMemory<byte> data,
@@ -40,8 +40,8 @@ public sealed class Rfc3161TimestampClient : IDisposable
     }
 
     /// <summary>
-    /// Fordert ein Timestamp-Token direkt für einen bereits berechneten Hash-Wert an
-    /// (z. B. Hash-Tree-Root bei RFC 4998 §5.2 Hash-Tree-Renewal).
+    /// Requests a timestamp token directly for a precomputed hash value
+    /// (e.g. a hash-tree root during RFC 4998 §5.2 hash-tree renewal).
     /// </summary>
     public async Task<byte[]> RequestTokenForHashAsync(
         ReadOnlyMemory<byte> hash,
@@ -84,10 +84,10 @@ public sealed class Rfc3161TimestampClient : IDisposable
     }
 
     /// <summary>
-    /// Verifiziert ein Token gegen die Original-Daten und (optional) gegen einen
-    /// expliziten Trust-Anchor-Set für die TSA-Zertifikatskette.
-    /// Ist <paramref name="hashAlgorithm"/> <c>null</c>, wird der Hash-Algorithmus
-    /// automatisch aus der OID des Tokens bestimmt (SHA-256/384/512, SHA3-256/384/512).
+    /// Verifies a token against the original data and (optionally) against an
+    /// explicit set of trust anchors for the TSA certificate chain.
+    /// When <paramref name="hashAlgorithm"/> is <c>null</c>, the hash algorithm is
+    /// automatically detected from the token OID (SHA-256/384/512, SHA3-256/384/512).
     /// </summary>
     public static bool VerifyToken(
         byte[]                          tokenDer,
@@ -105,7 +105,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
 
         if (!Rfc3161TimestampToken.TryDecode(tokenDer, out var token, out _) || token is null)
         {
-            warnings?.Add("Token-Decoding fehlgeschlagen.");
+            warnings?.Add("Token decoding failed.");
             return false;
         }
 
@@ -120,8 +120,8 @@ public sealed class Rfc3161TimestampClient : IDisposable
     }
 
     /// <summary>
-    /// Verifiziert ein Token direkt gegen einen vorab berechneten Hash-Wert
-    /// (z. B. Hash-Tree-Root gemäß RFC 4998 §4.2 / §5.2).
+    /// Verifies a token directly against a precomputed hash value
+    /// (e.g. a hash-tree root according to RFC 4998 §4.2 / §5.2).
     /// </summary>
     public static bool VerifyTokenForHash(
         byte[]                          tokenDer,
@@ -139,7 +139,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
 
         if (!Rfc3161TimestampToken.TryDecode(tokenDer, out var token, out _) || token is null)
         {
-            warnings?.Add("Token-Decoding fehlgeschlagen.");
+            warnings?.Add("Token decoding failed.");
             return false;
         }
 
@@ -166,7 +166,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
         if (TryMapHashOid(token.TokenInfo.HashAlgorithmId.Value, out effectiveHash))
             return true;
 
-        warnings?.Add($"Nicht unterstützter Hash-Algorithmus im TSA-Token: {token.TokenInfo.HashAlgorithmId.Value}");
+        warnings?.Add($"Unsupported hash algorithm in TSA token: {token.TokenInfo.HashAlgorithmId.Value}");
         return false;
     }
 
@@ -186,18 +186,18 @@ public sealed class Rfc3161TimestampClient : IDisposable
 
         if (!token.VerifySignatureForHash(expectedHash, effectiveHash, out signerCertificate, extraCandidates))
         {
-            warnings?.Add("Token-Signaturprüfung gegen Daten-Hash fehlgeschlagen.");
+            warnings?.Add("Token signature verification against data hash failed.");
             return false;
         }
 
         timestamp = token.TokenInfo.Timestamp;
 
-        // Optionale Cert-Chain-Validierung gegen explizite Trust-Anchors
+        // Optional certificate chain validation against explicit trust anchors
         if (trustAnchors is not null && trustAnchors.Count > 0)
         {
             if (signerCertificate is null)
             {
-                warnings?.Add("Trust-Anchor-Prüfung verlangt, aber kein Signer-Cert im Token.");
+                warnings?.Add("Trust anchor check requested, but no signer certificate is embedded in token.");
                 return false;
             }
 
@@ -219,7 +219,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
                 foreach (X509Certificate2 c in extraCandidates)
                     chain.ChainPolicy.ExtraStore.Add(c);
 
-            // Auch alle CMS-Certs aus dem Token in den ExtraStore packen
+            // Also include all CMS certificates from the token in ExtraStore
             try
             {
                 var cms = token.AsSignedCms();
@@ -241,7 +241,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
         return true;
     }
 
-    /// <summary>Abwärtskompatible Überladung mit explizitem <see cref="HashAlgorithmName"/>.</summary>
+    /// <summary>Backward-compatible overload with an explicit <see cref="HashAlgorithmName"/>.</summary>
     public static bool VerifyToken(
         byte[]                          tokenDer,
         ReadOnlySpan<byte>              originalData,
@@ -257,7 +257,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
             out timestamp, out signerCertificate,
             trustAnchors, extraCandidates, checkRevocation, warnings);
 
-    /// <summary>Liefert nur den Timestamp und Signer aus einem Token (ohne Verify gegen Daten).</summary>
+    /// <summary>Extracts only timestamp and signer certificate from a token without verifying against data.</summary>
     public static bool TryReadTokenInfo(
         byte[]                tokenDer,
         out DateTimeOffset    timestamp,
@@ -274,7 +274,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
         return true;
     }
 
-    /// <summary>Lädt eine Trust-Anchor-Sammlung aus einer PEM-Bundle-Datei.</summary>
+    /// <summary>Loads a trust anchor collection from a PEM bundle file.</summary>
     public static X509Certificate2Collection LoadTrustAnchorsFromPem(string pemBundlePath)
     {
         var coll = new X509Certificate2Collection();
@@ -282,7 +282,7 @@ public sealed class Rfc3161TimestampClient : IDisposable
         return coll;
     }
 
-    /// <summary>Gibt alle Zertifikate einer <see cref="X509Certificate2Collection"/> frei.</summary>
+    /// <summary>Disposes all certificates contained in an <see cref="X509Certificate2Collection"/>.</summary>
     public static void DisposeCertificates(X509Certificate2Collection? certificates)
     {
         if (certificates is null) return;

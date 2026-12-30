@@ -1,20 +1,30 @@
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Pluggable lokaler Signer.  Sign-Implementierungen können auf Software-Keys,
-/// HSM, PKCS#11 oder Cloud-KMS aufsetzen.
+/// Pluggable local signer. Implementations may back onto software keys,
+/// HSM, TPM, PKCS#11, or cloud KMS.
 /// </summary>
 public interface ILocalSigner
 {
-    /// <summary>OID des verwendeten Signatur-Algorithmus.</summary>
+    /// <summary>OID of the signature algorithm used.</summary>
     string AlgorithmOid { get; }
 
-    /// <summary>DER-codiertes X.509-Zertifikat des Signers, falls vorhanden.</summary>
+    /// <summary>DER-encoded X.509 certificate of the signer, if available.</summary>
     byte[]? CertificateDer { get; }
 
-    /// <summary>Erzeugt eine Signatur über data.</summary>
+    /// <summary>Produces a signature over <paramref name="data"/>.</summary>
     byte[] Sign(ReadOnlySpan<byte> data);
 
-    /// <summary>Liefert einen passenden Verifier mit dem zugehörigen Public Key.</summary>
+    /// <summary>
+    /// Asynchronous signing variant for TPM, HSM, PKCS#11, or cloud KMS backends.
+    /// Default implementation delegates to <see cref="Sign(ReadOnlySpan{byte})"/>.
+    /// </summary>
+    ValueTask<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(Sign(data.Span));
+    }
+
+    /// <summary>Returns a matching verifier initialized with the corresponding public key.</summary>
     ILocalVerifier ToVerifier();
 }

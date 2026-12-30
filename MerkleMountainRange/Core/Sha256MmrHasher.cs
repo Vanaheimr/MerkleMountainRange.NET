@@ -4,9 +4,9 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// SHA-256 basierter Hasher mit 4-Tag Domain-Separation.
+/// SHA-256 based hasher with 4-tag domain separation.
 /// Tags: 0x00 Leaf, 0x01 Internal, 0x02 Bag, 0x03 Root.
-/// Positionen und Größen werden Big-Endian, 8 Byte serialisiert.
+/// Positions and sizes are serialized as 8-byte Big-Endian integers.
 /// </summary>
 public sealed class Sha256MmrHasher : IMmrHasher
 {
@@ -66,7 +66,7 @@ public sealed class Sha256MmrHasher : IMmrHasher
 
         if (bagged.Length == 0)
         {
-            // Sonderfall: leerer MMR -> Root über Tag+Größe+leerem Suffix
+            // Special case: empty MMR -> root over tag + size + empty suffix
             return SHA256.HashData(buf[..9]);
         }
 

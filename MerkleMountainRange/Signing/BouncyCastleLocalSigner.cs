@@ -10,9 +10,9 @@ using Org.BouncyCastle.X509;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Signer auf Basis von BouncyCastle.NET.
-/// Unterstützt EdDSA (Ed25519, Ed448) und PQC-Algorithmen aus FIPS 204 (ML-DSA)
-/// und FIPS 205 (SLH-DSA / ehemals SPHINCS+).
+/// Signer backed by BouncyCastle.NET.
+/// Supports EdDSA (Ed25519, Ed448) and PQC algorithms from FIPS 204 (ML-DSA)
+/// and FIPS 205 (SLH-DSA / formerly SPHINCS+).
 /// </summary>
 public sealed class BouncyCastleLocalSigner : ILocalSigner
 {
@@ -26,7 +26,7 @@ public sealed class BouncyCastleLocalSigner : ILocalSigner
     {
         ArgumentNullException.ThrowIfNull(keyPair);
         if (!SignatureAlgorithmInfo.IsBouncyCastle(algorithm))
-            throw new ArgumentException($"{algorithm} ist nicht über BouncyCastle abgedeckt.", nameof(algorithm));
+            throw new ArgumentException($"{algorithm} is not supported by the BouncyCastle signer.", nameof(algorithm));
 
         _keyPair       = keyPair;
         _algorithm     = algorithm;
@@ -99,7 +99,7 @@ public sealed class BouncyCastleLocalSigner : ILocalSigner
         _ => throw new ArgumentException($"{algorithm} is not SLH-DSA."),
     };
 
-    // ---------------- Keypair-Erzeugung ----------------
+    // ---------------- Keypair Generation ----------------
 
     public static BouncyCastleLocalSigner Generate(
         SignatureAlgorithm algorithm,
@@ -174,9 +174,8 @@ public sealed class BouncyCastleLocalSigner : ILocalSigner
     }
 
     /// <summary>
-    /// Lädt einen Private Key (PKCS#8 / "PRIVATE KEY" PEM) und versucht, den Public Key
-    /// daraus abzuleiten.  Wenn das Ableiten für den Algorithmus nicht möglich ist,
-    /// muss zusätzlich ein Public-Key PEM mitgegeben werden.
+    /// Loads a private key (PKCS#8 / "PRIVATE KEY" PEM) and attempts to derive the public key
+    /// from it. If derivation is not supported for the algorithm, a public-key PEM must be passed.
     /// </summary>
     public static BouncyCastleLocalSigner LoadFromPem(string privatePemPath, string? publicPemPath = null,
                                                       byte[]? certDer = null)

@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Append-only Merkle Mountain Range mit Inclusion- und Consistency-Proofs.
+/// Append-only Merkle Mountain Range with inclusion and consistency proofs.
 /// </summary>
 public sealed class MerkleMountainRange : IDisposable
 {
@@ -32,7 +32,7 @@ public sealed class MerkleMountainRange : IDisposable
     public long       LeafCount => Volatile.Read(ref _leafCount);
     public IMmrHasher Hasher    => _hasher;
 
-    /// <summary>Blatt anhängen, dabei alle Peaks gleicher Höhe hochrollen.</summary>
+    /// <summary>Appends a leaf and merges all adjacent peaks of equal height.</summary>
     public AppendResult Append(ReadOnlySpan<byte> data)
     {
         lock (_syncLock)
@@ -47,7 +47,7 @@ public sealed class MerkleMountainRange : IDisposable
             int    currentHeight = 0;
             byte[] currentHash   = leafHash;
 
-            // Solange currentPos rechtes Kind ist, mit linkem Geschwister zum Eltern-Hash falten.
+            // While currentPos is a right child, fold with its left sibling into the parent hash.
             while (true)
             {
                 int nextHeight = MmrPosition.Height(currentPos + 1);
@@ -83,14 +83,14 @@ public sealed class MerkleMountainRange : IDisposable
         }
     }
 
-    /// <summary>Aktuelle Wurzel.</summary>
+    /// <summary>Current root hash.</summary>
     public byte[] ComputeRoot()
     {
         lock (_syncLock)
             return ComputeRootInternal(_store.Size);
     }
 
-    /// <summary>Historische Wurzel zu einem früheren MMR-Zustand.</summary>
+    /// <summary>Historical root hash at an earlier MMR size.</summary>
     public byte[] ComputeRoot(long mmrSize)
     {
         lock (_syncLock)
@@ -136,8 +136,8 @@ public sealed class MerkleMountainRange : IDisposable
     }
 
     /// <summary>
-    /// Re-hasht jeden inneren MMR-Knoten aus seinen Kindern und vergleicht.
-    /// Findet Manipulation an mmr.dat unabhängig von Log-Daten oder Wurzel.
+    /// Re-hashes every internal MMR node from its children and compares against stored hashes.
+    /// Detects tampering in mmr.dat independently of log data or external roots.
     /// </summary>
     public bool VerifyInternalConsistency()
     {
@@ -420,7 +420,7 @@ public sealed class MerkleMountainRange : IDisposable
 
     // ---------------- Helpers ----------------
 
-    /// <summary>Right-to-left fold der Peaks, finalisiert durch HashRoot mit Größenbindung.</summary>
+    /// <summary>Right-to-left fold of peak hashes, finalized by HashRoot binding the MMR size.</summary>
     public static byte[] BagPeaks(IMmrHasher hasher, long mmrSize, byte[][] peakHashes)
     {
         if (peakHashes.Length == 0)
@@ -447,8 +447,8 @@ public sealed class MerkleMountainRange : IDisposable
 }
 
 /// <summary>
-/// Ergebnis eines Append: Index, Position und Hash des neuen Blatts,
-/// neue MMR-Größe und die daraus resultierende Wurzel.
+/// Result of an append operation: index, position, and hash of the new leaf,
+/// updated MMR size, and resulting root hash.
 /// </summary>
 public readonly record struct AppendResult(
     long   LeafIndex,

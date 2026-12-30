@@ -4,11 +4,10 @@ using Microsoft.Win32.SafeHandles;
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Persistenter, append-only file-basierter Store auf Basis von <see cref="RandomAccess"/>.
-/// Layout: [magic 8B][version 4B BE][hashSize 4B BE] gefolgt von einem
-/// flachen Array fester Hash-Größen. MMR-Größe wird beim Open aus
-/// der Dateilänge abgeleitet; ein angerissener Schreibvorgang oder ein
-/// unvollständiges Peak-Rollup am Ende wird beim Open zurückgeschnitten.
+/// Persistent, append-only file-backed store built on <see cref="RandomAccess"/>.
+/// Layout: [magic 8B][version 4B BE][hashSize 4B BE] followed by a flat array of
+/// fixed-size hashes. The MMR size is derived from the file length on open; any
+/// truncated trailing hash or incomplete peak rollup is truncated on open.
 /// </summary>
 public sealed class FileMmrStore : IMmrStore
 {
@@ -89,7 +88,7 @@ public sealed class FileMmrStore : IMmrStore
 
         if (extra != 0 || validCount != count)
         {
-            // Crash-Recovery: angerissenen Hash und/oder unvollständiges Peak-Rollup am Ende abschneiden
+            // Crash recovery: truncate any trailing partial hash and/or incomplete peak rollup
             RandomAccess.SetLength(handle, HeaderSize + validCount * hashSize);
             RandomAccess.FlushToDisk(handle);
             count = validCount;
@@ -140,6 +139,27 @@ public sealed class FileMmrStore : IMmrStore
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
             RandomAccess.FlushToDisk(_handle);
+        }
+    }
+
+    public void Truncate(long newSize)
+    {
+        if (newSize < 0 || !MmrPosition.IsValidSize(newSize))
+            throw new ArgumentOutOfRangeException(nameof(newSize),
+                $"Truncate target {newSize} must be a non-negative valid MMR size.");
+
+        lock (_writeLock)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+            if (newSize > _size)
+                throw new ArgumentOutOfRangeException(nameof(newSize),
+                    $"Cannot truncate from {_size} to larger size {newSize}.");
+            if (newSize == _size)
+                return;
+
+            RandomAccess.SetLength(_handle, HeaderSize + newSize * HashSize);
+            RandomAccess.FlushToDisk(_handle);
+            Volatile.Write(ref _size, newSize);
         }
     }
 

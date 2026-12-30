@@ -28,8 +28,8 @@ public sealed class SnapshotSigner
         => SignAsync(snapshot, signerId, attributes: null, hashAlgorithmId, cancellationToken);
 
     /// <summary>
-    /// Signiert einen Snapshot mit optionalem Audit-Trail in Form eines Attribute-Bags.
-    /// Empfohlene Schlüssel: "operator", "host", "process_id", "tool_version", "build_hash".
+    /// Signs a snapshot with an optional audit trail attribute bag.
+    /// Recommended keys: "operator", "host", "process_id", "tool_version", "build_hash".
     /// </summary>
     public async Task<SignedSnapshot> SignAsync(
         Snapshot                            snapshot,
@@ -54,7 +54,7 @@ public sealed class SnapshotSigner
             Attributes:      attributes);
 
         byte[] canonical = record.ToCanonicalBytes();
-        byte[] localSig  = _signer.Sign(canonical);
+        byte[] localSig  = await _signer.SignAsync(canonical, cancellationToken).ConfigureAwait(false);
 
         byte[]? tsaToken = null;
         if (_tsa is not null)
@@ -74,7 +74,7 @@ public sealed class SnapshotSigner
     }
 
     /// <summary>
-    /// Hilfsfunktion: erzeugt ein Standard-Attributes-Bag mit Operator/Host/Tool-Version etc.
+    /// Helper that builds a standard attribute bag containing operator/host/tool version metadata.
     /// </summary>
     public static IReadOnlyDictionary<string,string> StandardAttributes(
         string?  operatorId   = null,

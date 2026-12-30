@@ -3,7 +3,7 @@ using Org.BouncyCastle.Asn1;
 namespace Vanaheimr.Mmr.Signing.Ers;
 
 /// <summary>
-/// Ein einzelner ArchiveTimeStamp gemäß RFC 4998 §4.1:
+/// A single ArchiveTimeStamp according to RFC 4998 §4.1:
 /// <code>
 /// ArchiveTimeStamp ::= SEQUENCE {
 ///     digestAlgorithm [0] IMPLICIT AlgorithmIdentifier OPTIONAL,

@@ -106,7 +106,7 @@ public class MmrTests
         var hasher = new Sha256MmrHasher();
         using var store = new InMemoryMmrStore(hasher.HashSize);
         store.Append(new byte[hasher.HashSize]);
-        store.Append(new byte[hasher.HashSize]); // size 2 ist ungültig
+        store.Append(new byte[hasher.HashSize]); // size 2 is invalid
 
         Assert.Throws<InvalidDataException>(() => _ = new MerkleMountainRange(store, hasher));
     }
@@ -130,7 +130,7 @@ public class MmrTests
                 rootAfter3 = mmr.ComputeRoot();
             }
 
-            // Simuliere Crash mitten im 4. Leaf-Rollup (2 zusätzliche Knoten -> ungültige Größe 6 statt 7)
+            // Simulate crash mid-rollup on leaf 4 (2 extra nodes -> invalid size 6 instead of 7)
             using (var fs = new FileStream(file, FileMode.Append, FileAccess.Write))
                 fs.Write(new byte[hasher.HashSize * 2]);
 
@@ -211,7 +211,7 @@ public class MmrTests
             rootsBySize[r.NewSize] = r.Root;
         }
 
-        // Prüfe Inclusion-Proof für Blatt 4 gegen den historischen Zustand nach 9 Blättern
+        // Verify inclusion proof for leaf 4 against the historical state at 9 leaves
         long histSize = MmrPosition.LeafCountToSize(9);
         var  proof    = mmr.CreateInclusionProof(leafIndex: 4, mmrSize: histSize);
 

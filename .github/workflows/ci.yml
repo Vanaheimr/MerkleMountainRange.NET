@@ -42,15 +42,18 @@ jobs:
         run: dotnet build -c Release --no-restore
 
       - name: Run offline unit & CLI tests
-        run: dotnet test -c Release --no-build --filter "TestCategory!=Integration" --logger "trx;LogFileName=test-results.trx"
+        run: dotnet test -c Release --no-build --filter "TestCategory!=Integration" --logger "trx;LogFileName=ci-test-results.trx"
 
       - name: Run CLI self-tests
         run: dotnet run --project MerkleMountainRange_CLI -c Release --no-build -- selftest
+
+      - name: Verify NuGet package build
+        run: dotnet pack MerkleMountainRange/MerkleMountainRange.csproj -c Release --no-build -o ./artifacts/nupkg
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-${{ matrix.os }}
+          name: ci-test-results-${{ matrix.os }}
           path: '**/TestResults/*.trx'
           if-no-files-found: ignore

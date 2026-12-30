@@ -71,9 +71,9 @@ public class ErsTests
     public void EvidenceRecord_Decode_Rejects_Empty_Chain()
     {
         var erAsn = new DerSequence(
-            new DerInteger(1),
+            DerInteger.ValueOf(1),
             new DerSequence(new AlgorithmIdentifier(EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256))),
-            new DerSequence((Asn1Encodable)new DerSequence())); // 1 leere Chain
+            new DerSequence((Asn1Encodable)new DerSequence())); // 1 empty chain
 
         Assert.Throws<InvalidDataException>(() => EvidenceRecord.Decode(erAsn.GetEncoded()));
     }
@@ -107,31 +107,31 @@ public class ErsTests
 
         byte[] data = "canonical-snapshot-payload-v2"u8.ToArray();
 
-        // 1) Initiales ATS (Chain 0, ATS 0, SHA-256)
+        // 1) Initial ATS (Chain 0, ATS 0, SHA-256)
         byte[] tst0 = tsa1.IssueTokenForData(data, HashAlgorithmName.SHA256, now.AddMinutes(-30));
         var er = new EvidenceRecord(
             [new ArchiveTimeStampChain([new ArchiveTimeStamp(tst0, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256))])],
             [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]);
 
-        // 2) Time-Stamp-Renewal nach RFC 4998 §5.1 (Chain 0, ATS 1, SHA-256)
+        // 2) Time-stamp renewal per RFC 4998 §5.1 (Chain 0, ATS 1, SHA-256)
         byte[] tst1 = tsa1.IssueTokenForData(tst0, HashAlgorithmName.SHA256, now.AddMinutes(-20));
         er = er.AppendTimestampRenewal(tst1);
 
-        // 3) Hash-Tree-Renewal nach RFC 4998 §5.2 (Chain 1, ATS 0, SHA-512)
+        // 3) Hash-tree renewal per RFC 4998 §5.2 (Chain 1, ATS 0, SHA-512)
         var (rootHash1, tree1) = er.PrepareHashTreeRenewal(data, HashAlgorithmName.SHA512);
         byte[] tst2 = tsa2.IssueTokenForHash(rootHash1, HashAlgorithmName.SHA512, now.AddMinutes(-10));
         er = er.AppendHashTreeRenewal(tst2, HashAlgorithmName.SHA512, tree1);
 
-        // 4) Zweites Hash-Tree-Renewal (Chain 2, ATS 0, SHA-384)
+        // 4) Second hash-tree renewal (Chain 2, ATS 0, SHA-384)
         var (rootHash2, tree2) = er.PrepareHashTreeRenewal(data, HashAlgorithmName.SHA384);
         byte[] tst3 = tsa2.IssueTokenForHash(rootHash2, HashAlgorithmName.SHA384, now.AddMinutes(-5));
         er = er.AppendHashTreeRenewal(tst3, HashAlgorithmName.SHA384, tree2);
 
-        // DER Encode -> Decode Roundtrip
+        // DER encode -> decode roundtrip
         byte[] encoded = er.Encode();
         var decoded = EvidenceRecord.Decode(encoded);
 
-        // Prüfe ASN.1-Struktur: [0] IMPLICIT digestAlgorithm & [2] IMPLICIT reducedHashtree vorhanden
+        // Verify ASN.1 structure: [0] IMPLICIT digestAlgorithm & [2] IMPLICIT reducedHashtree present
         var atsRenewal = decoded.Chains[1].ArchiveTimeStamps[0];
         Assert.Multiple(() =>
         {
@@ -140,13 +140,13 @@ public class ErsTests
             Assert.That(atsRenewal.ReducedHashtree, Is.Not.Null);
             Assert.That(atsRenewal.ReducedHashtree!.Count, Is.EqualTo(1));
             Assert.That(atsRenewal.ReducedHashtree![0].Count, Is.EqualTo(2));
-            // Binär aufsteigende Sortierung gemäß RFC 4998 §4.2
+            // Binary ascending order per RFC 4998 §4.2
             Assert.That(
                 atsRenewal.ReducedHashtree![0][0].AsSpan().SequenceCompareTo(atsRenewal.ReducedHashtree![0][1]),
                 Is.LessThanOrEqualTo(0));
         });
 
-        // Vollständige Verifikation inkl. Trust-Anchors
+        // Full verification including trust anchors
         var anchors = new X509Certificate2Collection { tsa1.Certificate, tsa2.Certificate };
         bool ok = decoded.Verify(data, out var details, new ErsVerifyOptions { TrustAnchors = anchors });
         Assert.Multiple(() =>
@@ -156,7 +156,7 @@ public class ErsTests
             Assert.That(details.All(d => d.Valid), Is.True);
         });
 
-        // Manipulierte Originaldaten -> muss scheitern
+        // Tampered original data -> must fail
         byte[] tamperedData = (byte[])data.Clone();
         tamperedData[0] ^= 0xFF;
         Assert.That(decoded.Verify(tamperedData, out _, new ErsVerifyOptions { TrustAnchors = anchors }), Is.False);
@@ -181,8 +181,8 @@ public class ErsTests
         byte[] tst2 = tsa.IssueTokenForHash(rootHash, HashAlgorithmName.SHA512, now.AddMinutes(-10));
         er = er.AppendHashTreeRenewal(tst2, HashAlgorithmName.SHA512, tree);
 
-        // Ersetze ATS 1 in Chain 0 durch ein anderes gültiges Token (z.B. 1s später ausgestellt):
-        // Chain 0 wäre isoliert noch gültig, aber h_seq = H_new(DER(prevSequence)) in Chain 1 MUSS fehlschlagen!
+        // Replace ATS 1 in chain 0 with another valid token (issued 1 min later):
+        // Chain 0 alone would still be valid, but h_seq = H_new(DER(prevSequence)) in chain 1 MUST fail!
         byte[] altTst1 = tsa.IssueTokenForData(tst0, HashAlgorithmName.SHA256, now.AddMinutes(-19));
         var tamperedChain0 = new ArchiveTimeStampChain([
             er.Chains[0].ArchiveTimeStamps[0],
@@ -207,11 +207,11 @@ public class ErsTests
         var now = DateTimeOffset.UtcNow;
         byte[] data = "monotonic-test"u8.ToArray();
 
-        // 1) Nicht-monotoner Zeitstempel (ts1 < ts0)
+        // 1) Non-monotonic timestamp (ts1 < ts0)
         using (var tsa = MockTsa.Create("CN=Mock TSA Mono", now.AddDays(-10), now.AddDays(30)))
         {
             byte[] tst0 = tsa.IssueTokenForData(data, HashAlgorithmName.SHA256, now.AddMinutes(-10));
-            byte[] tst1 = tsa.IssueTokenForData(tst0, HashAlgorithmName.SHA256, now.AddMinutes(-20)); // älter!
+            byte[] tst1 = tsa.IssueTokenForData(tst0, HashAlgorithmName.SHA256, now.AddMinutes(-20)); // older!
 
             var er = new EvidenceRecord(
                 [new ArchiveTimeStampChain([new ArchiveTimeStamp(tst0, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256))])],
@@ -220,16 +220,16 @@ public class ErsTests
 
             bool ok = er.Verify(data, out var details);
             Assert.That(ok, Is.False);
-            Assert.That(details[^1].Warnings.Any(w => w.Contains("vor dem vorherigen")), Is.True);
+            Assert.That(details[^1].Warnings.Any(w => w.Contains("precedes previous")), Is.True);
         }
 
-        // 2) Renewal nach Ablauf des vorherigen TSA-Zertifikats
+        // 2) Renewal after previous TSA certificate expired
         using (var expiredTsa = MockTsa.Create("CN=Expired TSA", now.AddDays(-30), now.AddDays(-1)))
         using (var freshTsa   = MockTsa.Create("CN=Fresh TSA",   now.AddDays(-5),  now.AddDays(30)))
         {
-            // Initialer Stempel war noch innerhalb der Gültigkeit von expiredTsa
+            // Initial timestamp was issued within expiredTsa's validity period
             byte[] tst0 = expiredTsa.IssueTokenForData(data, HashAlgorithmName.SHA256, now.AddDays(-10));
-            // Renewal erfolgt erst NACH Ablauf von expiredTsa (now > now.AddDays(-1))
+            // Renewal occurs AFTER expiredTsa expired (now > now.AddDays(-1))
             byte[] tst1 = freshTsa.IssueTokenForData(tst0, HashAlgorithmName.SHA256, now);
 
             var er = new EvidenceRecord(
@@ -239,7 +239,7 @@ public class ErsTests
 
             bool ok = er.Verify(data, out var details);
             Assert.That(ok, Is.False);
-            Assert.That(details[^1].Warnings.Any(w => w.Contains("nach Ablauf")), Is.True);
+            Assert.That(details[^1].Warnings.Any(w => w.Contains("after expiration")), Is.True);
         }
     }
 
@@ -252,31 +252,31 @@ public class ErsTests
         byte[] data = "external-er-compat"u8.ToArray();
         byte[] tst0 = tsa.IssueTokenForData(data, HashAlgorithmName.SHA256, now.AddMinutes(-20));
 
-        // Chain 0 OHNE [0] digestAlgorithm (wie bei vielen externen RFC-4998-Erzeugern)
+        // Chain 0 WITHOUT [0] digestAlgorithm (common in external RFC 4998 producers)
         var er0 = new EvidenceRecord(
             [new ArchiveTimeStampChain([new ArchiveTimeStamp(tst0, DigestAlgorithmOid: null)])],
             [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]);
 
-        // Hash-Tree-Renewal ebenfalls mit SHA-256 -> Top-Level digestAlgorithms hat nur 1 deduplizierten Eintrag,
-        // obwohl 2 Chains existieren!
+        // Hash-tree renewal also using SHA-256 -> top-level digestAlgorithms has only 1 deduplicated entry
+        // even though 2 chains exist
         var (rootHash, tree) = er0.PrepareHashTreeRenewal(data, HashAlgorithmName.SHA256);
         byte[] tst1 = tsa.IssueTokenForHash(rootHash, HashAlgorithmName.SHA256, now.AddMinutes(-10));
         var er1 = er0.AppendHashTreeRenewal(tst1, HashAlgorithmName.SHA256, tree);
 
         byte[] der = er1.Encode();
 
-        // Prüfe, dass Top-Level digestAlgorithms tatsächlich dedupliziert ist (Count == 1 bei 2 Chains)
+        // Verify top-level digestAlgorithms is deduplicated (Count == 1 for 2 chains)
         var topSeq = Asn1Sequence.GetInstance(Asn1Object.FromByteArray(der));
         Assert.That(Asn1Sequence.GetInstance(topSeq[1]).Count, Is.EqualTo(1));
 
-        // Decode + Verify müssen trotzdem verlustfrei funktionieren
+        // Decode + Verify must still succeed losslessly
         var decoded = EvidenceRecord.Decode(der);
         Assert.That(decoded.Chains.Count, Is.EqualTo(2));
         Assert.That(decoded.Chains[0].ArchiveTimeStamps[0].DigestAlgorithmOid, Is.Null);
         Assert.That(decoded.Verify(data, out var details), Is.True, string.Join("; ", details.SelectMany(d => d.Warnings)));
     }
 
-    // ---- In-Process Mock RFC 3161 TSA für Offline-Tests ----
+    // ---- In-process mock RFC 3161 TSA for offline tests ----
 
     private sealed class MockTsa : IDisposable
     {
@@ -296,7 +296,7 @@ public class ErsTests
             var req = new CertificateRequest(subject, key, HashAlgorithmName.SHA256);
             req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
             req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-            // RFC 3161 §2.3: id-kp-timeStamping (1.3.6.1.5.5.7.3.8) muss critical sein
+            // RFC 3161 §2.3: id-kp-timeStamping (1.3.6.1.5.5.7.3.8) must be critical
             req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                 new OidCollection { new Oid("1.3.6.1.5.5.7.3.8") }, critical: true));
             var cert = req.CreateSelfSigned(notBefore, notAfter);
@@ -327,7 +327,7 @@ public class ErsTests
             }
             byte[] tstInfoDer = w.Encode();
 
-            // ESS SigningCertificateV2 Attribut (RFC 5035)
+            // ESS SigningCertificateV2 attribute (RFC 5035)
             byte[] certSha256 = SHA256.HashData(Certificate.RawData);
             var ess = new AsnWriter(AsnEncodingRules.DER);
             using (ess.PushSequence()) // SigningCertificateV2

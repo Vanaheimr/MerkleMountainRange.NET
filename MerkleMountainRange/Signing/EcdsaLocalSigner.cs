@@ -5,8 +5,8 @@ using System.Text;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// ECDSA-Signer auf Basis der .NET <see cref="ECDsa"/>-Klasse.
-/// Für Ed25519/Ed448/PQC siehe <see cref="BouncyCastleLocalSigner"/>.
+/// ECDSA signer built on .NET <see cref="ECDsa"/>.
+/// For Ed25519/Ed448/PQC see <see cref="BouncyCastleLocalSigner"/> and <see cref="NativePqcLocalSigner"/>.
 /// </summary>
 public sealed class EcdsaLocalSigner : ILocalSigner, IDisposable
 {

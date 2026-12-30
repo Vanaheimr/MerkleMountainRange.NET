@@ -3,23 +3,22 @@ using System.Numerics;
 namespace Vanaheimr.Mmr;
 
 /// <summary>
-/// Reine Positions-Mathematik für 1-basiertes MMR-Indexing.
-/// Alle Methoden sind statisch und seiteneffektfrei.
+/// Pure position math for 1-based canonical MMR indexing.
+/// All methods are static and side-effect free.
 /// </summary>
 public static class MmrPosition
 {
     /// <summary>
-    /// Höhe des Knotens an Position <paramref name="position"/>.
-    /// Blätter haben Höhe 0.
+    /// Returns the height of the node at <paramref name="position"/>.
+    /// Leaves have height 0.
     /// </summary>
     public static int Height(long position)
     {
         if (position <= 0)
             throw new ArgumentOutOfRangeException(nameof(position));
 
-        // Algorithmus: Solange Position nicht "all ones" ist (also kein Peak einer
-        // perfekten Subtree), das größte (2^k)-1 unterhalb der MSB abziehen.
-        // Das wandert in der Baumstruktur nach links zu der entsprechenden Subtree.
+        // While position is not all-ones (i.e. not the peak of a perfect subtree),
+        // subtract the largest (2^k - 1) below its MSB to move left to the corresponding subtree.
         long p = position;
         while (!IsAllOnes(p))
         {
@@ -30,17 +29,17 @@ public static class MmrPosition
         return BitLength(p) - 1;
     }
 
-    /// <summary>True, wenn n von der Form 2^k - 1 ist.</summary>
+    /// <summary>True when n has the form 2^k - 1.</summary>
     public static bool IsAllOnes(long n) => n > 0 && ((n + 1) & n) == 0;
 
-    /// <summary>Anzahl signifikanter Bits in n (n &gt; 0 vorausgesetzt).</summary>
+    /// <summary>Number of significant bits in n (assumes n &gt; 0).</summary>
     public static int BitLength(long n)
     {
         if (n <= 0) return 0;
         return 64 - BitOperations.LeadingZeroCount((ulong)n);
     }
 
-    /// <summary>MMR-Größe (Anzahl aller Knoten) für gegebene Blatt-Anzahl.</summary>
+    /// <summary>Returns the MMR size (total node count) for the given leaf count.</summary>
     public static long LeafCountToSize(long leafCount)
     {
         if (leafCount < 0) throw new ArgumentOutOfRangeException(nameof(leafCount));
@@ -48,7 +47,7 @@ public static class MmrPosition
         return 2 * leafCount - BitOperations.PopCount((ulong)leafCount);
     }
 
-    /// <summary>1-basierte Position des Blattes mit gegebenem 0-basiertem Blatt-Index.</summary>
+    /// <summary>Returns the 1-based position of the leaf with the given 0-based leaf index.</summary>
     public static long LeafIndexToPosition(long leafIndex)
     {
         if (leafIndex < 0) throw new ArgumentOutOfRangeException(nameof(leafIndex));
@@ -56,8 +55,8 @@ public static class MmrPosition
     }
 
     /// <summary>
-    /// Liefert die Peak-Positionen einer MMR der gegebenen Größe in
-    /// links-nach-rechts-Reihenfolge (gleichbedeutend mit absteigender Höhe).
+    /// Returns the peak positions of an MMR of the given size in
+    /// left-to-right order (equivalently, descending height order).
     /// </summary>
     public static List<long> Peaks(long mmrSize)
     {
@@ -84,16 +83,15 @@ public static class MmrPosition
     }
 
     /// <summary>
-    /// Position des Geschwister-Knotens. <paramref name="isLeftChild"/> ist true,
-    /// wenn <paramref name="position"/> linkes Kind seines Eltern-Knotens ist.
+    /// Returns the position of the sibling node. <paramref name="isLeftChild"/> is true
+    /// if <paramref name="position"/> is the left child of its parent.
     /// </summary>
     public static long Sibling(long position, int height, out bool isLeftChild)
     {
         long offset = (1L << (height + 1)) - 1;
 
-        // position ist rechtes Kind <=> height(position+1) > height(position).
-        // Begründung: in der Lauf-Reihenfolge der MMR-Knoten ist position+1 genau
-        // dann der Eltern-Knoten (eine Stufe höher), wenn wir gerade rechts gelandet sind.
+        // position is a right child iff height(position+1) > height(position),
+        // because in post-order traversal position+1 is the parent node one level higher.
         if (Height(position + 1) > height)
         {
             isLeftChild = false;
@@ -103,13 +101,13 @@ public static class MmrPosition
         return position + offset;
     }
 
-    /// <summary>Position des Eltern-Knotens.</summary>
+    /// <summary>Returns the position of the parent node.</summary>
     public static long Parent(long position, int height, bool isLeftChild)
         => isLeftChild
             ? position + (1L << (height + 1))
             : position + 1;
 
-    /// <summary>Rechnet aus einer (gültigen) MMR-Größe die Blatt-Anzahl zurück.</summary>
+    /// <summary>Computes the leaf count from a valid MMR size.</summary>
     public static long SizeToLeafCount(long mmrSize)
     {
         if (mmrSize < 0) throw new ArgumentOutOfRangeException(nameof(mmrSize));
@@ -121,15 +119,15 @@ public static class MmrPosition
     }
 
     /// <summary>
-    /// Prüft, ob <paramref name="mmrSize"/> eine gültige MMR-Größe ist
-    /// (d.h. exakt aus disjunkten perfekten Binärbäumen absteigender Höhe besteht).
+    /// Checks whether <paramref name="mmrSize"/> is a valid MMR size
+    /// (i.e. composed strictly of disjoint perfect binary subtrees of descending heights).
     /// </summary>
     public static bool IsValidSize(long mmrSize)
         => mmrSize >= 0 && LargestValidSizeAtOrBelow(mmrSize) == mmrSize;
 
     /// <summary>
-    /// Liefert die größte gültige MMR-Größe &lt;= <paramref name="mmrSize"/>.
-    /// Wird bei der Crash-Recovery benötigt, um unvollständige Peak-Rollups abzuschneiden.
+    /// Returns the largest valid MMR size &lt;= <paramref name="mmrSize"/>.
+    /// Used during crash recovery to truncate incomplete peak rollups.
     /// </summary>
     public static long LargestValidSizeAtOrBelow(long mmrSize)
     {

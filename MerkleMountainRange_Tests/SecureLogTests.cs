@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
 namespace Vanaheimr.Mmr.Tests;
@@ -64,8 +66,8 @@ public class SecureLogTests
         using (var log = SecureLog.Open(_dir))
             log.Append("hello world");
 
-        // log.dat Layout: [16B preamble][8B timestamp][4B length][payload]
-        // Überschreibe die 4-Byte-Länge mit 0x7FFFFFFF (2 GiB)
+        // log.dat layout: [16B preamble][8B timestamp][4B length][payload]
+        // Overwrite the 4-byte length with 0x7FFFFFFF (2 GiB)
         string logPath = Path.Combine(_dir, "log.dat");
         using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.ReadWrite))
         {
@@ -83,7 +85,7 @@ public class SecureLogTests
     [Test]
     public void Legacy_LogDat_Without_Preamble_Remains_Readable_And_Appendable()
     {
-        // Erzeuge manuell eine Legacy-log.dat ohne 16-Byte-VHRLOG01-Präambel (Start bei Offset 0)
+        // Manually create a legacy log.dat without the 16-byte VHRLOG01 preamble (starts at offset 0)
         var hasher = new Sha256MmrHasher();
         byte[] payload0 = "legacy-entry-0"u8.ToArray();
         byte[] frame0   = new byte[DefaultFrameFormat.Instance.HeaderSize + payload0.Length];
@@ -107,12 +109,60 @@ public class SecureLogTests
                 Assert.That(log.Read(0).FileOffset, Is.EqualTo(0));
             });
 
-            // Weiteres Anhängen auf dem Legacy-Bestand muss funktionieren
+            // Further appends on legacy log must continue to work
             log.Append("new-entry-1");
             Assert.That(log.EntryCount, Is.EqualTo(2));
             Assert.That(log.VerifyEntry(0), Is.True);
             Assert.That(log.VerifyEntry(1), Is.True);
         }
+    }
+
+    [Test]
+    public void PowerLoss_Recovery_Reconciles_Mmr_Ahead_Of_Idx_And_Prunes_Replay_Sidecar()
+    {
+        byte[] rootAt3;
+        using (var log = SecureLog.Open(_dir))
+        {
+            for (int i = 0; i < 3; i++)
+                log.Append($"ok-{i}", new AppendOptions("cp1", i));
+            rootAt3 = log.ComputeRoot();
+
+            // Write 4th entry normally (including producers.idx)
+            log.Append("uncommitted-4", new AppendOptions("cp1", 3));
+        }
+
+        // Simulate hard power loss: log.idx only persisted through entry 3 (+ 3 partial bytes),
+        // while mmr.dat, log.dat, and producers.idx already contain entry 4!
+        string idxPath = Path.Combine(_dir, "log.idx");
+        using (var fs = new FileStream(idxPath, FileMode.Open, FileAccess.ReadWrite))
+            fs.SetLength(3 * 8 + 3);
+
+        var captureLogger = new CapturingLogger();
+        using (var recovered = SecureLog.Open(_dir, logger: captureLogger))
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(recovered.EntryCount, Is.EqualTo(3));
+                Assert.That(recovered.ComputeRoot(), Is.EqualTo(rootAt3));
+                Assert.That(recovered.VerifyInternalConsistency(), Is.True);
+                Assert.That(captureLogger.Messages.Any(m => m.Contains("recovery")), Is.True);
+            });
+
+            // Retrying the rolled-back (cp1, 3) must NOT be treated as a replay and must be appended fresh!
+            var retry = recovered.Append("retried-4", new AppendOptions("cp1", 3));
+            Assert.That(retry.LeafIndex, Is.EqualTo(3));
+            Assert.That(recovered.EntryCount, Is.EqualTo(4));
+            Assert.That(recovered.VerifyEntry(3), Is.True);
+        }
+    }
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 }
 
@@ -214,7 +264,7 @@ public class ReplayProtectionTests
         }
         validLen = new FileInfo(path).Length;
 
-        // Angerissenen Record anhängen (2B idLen=4 + nur 2B Payload statt 4 + 16)
+        // Append a partial trailing record (2B idLen=4 + only 2B payload instead of 4 + 16)
         using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write))
             fs.Write(new byte[] { 0x00, 0x04, (byte)'c', (byte)'p' });
 
@@ -226,7 +276,7 @@ public class ReplayProtectionTests
             store.Add("cp2", 20, 1);
         }
 
-        // Nach dem Reopen müssen beide Einträge sauber lesbar sein
+        // After reopen both entries must be cleanly readable
         using (var store = ReplayProtectionStore.Open(path))
         {
             Assert.Multiple(() =>
@@ -238,6 +288,41 @@ public class ReplayProtectionTests
                 Assert.That(idx2, Is.EqualTo(1));
                 Assert.That(new FileInfo(path).Length, Is.GreaterThan(validLen));
             });
+        }
+    }
+
+    [Test]
+    public void Bounded_ReplayProtectionStore_Evicts_Oldest_Fifo_And_Compacts_Disk()
+    {
+        string path = Path.Combine(_dir, "bounded-producers.idx");
+        long lenBeforeCompact;
+
+        using (var store = ReplayProtectionStore.Open(path, maxEntries: 3))
+        {
+            for (int i = 0; i < 10; i++)
+                store.Add("cp1", i, i);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(store.Count, Is.EqualTo(3));
+                Assert.That(store.TryGet("cp1", 0, out _), Is.False);
+                Assert.That(store.TryGet("cp1", 6, out _), Is.False);
+                Assert.That(store.TryGet("cp1", 7, out var i7), Is.True);
+                Assert.That(i7, Is.EqualTo(7));
+                Assert.That(store.TryGet("cp1", 9, out var i9), Is.True);
+                Assert.That(i9, Is.EqualTo(9));
+            });
+
+            lenBeforeCompact = new FileInfo(path).Length;
+            store.Compact();
+            Assert.That(new FileInfo(path).Length, Is.LessThan(lenBeforeCompact));
+        }
+
+        using (var reopened = ReplayProtectionStore.Open(path, maxEntries: 3))
+        {
+            Assert.That(reopened.Count, Is.EqualTo(3));
+            Assert.That(reopened.TryGet("cp1", 8, out var i8), Is.True);
+            Assert.That(i8, Is.EqualTo(8));
         }
     }
 }
@@ -263,5 +348,73 @@ public class FrameFormatTests
     public void Unknown_FormatId_Throws()
     {
         Assert.Throws<NotSupportedException>(() => FrameFormat.ById(0xFF));
+    }
+
+    [Test]
+    public void Custom_FrameFormat_Can_Be_Registered_And_AutoDetected_On_Reopen()
+    {
+        var custom = new TestExtendedFrameFormat();
+        FrameFormat.Register(custom);
+
+        Assert.Throws<InvalidOperationException>(() => FrameFormat.Register(new ConflictingZeroFormat()));
+        Assert.That(FrameFormat.ById(custom.FormatId), Is.SameAs(custom));
+
+        string dir = Path.Combine(Path.GetTempPath(), $"vmmr-fmt-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using (var log = SecureLog.Open(dir, frameFormat: custom))
+            {
+                log.Append("custom-frame-payload");
+                Assert.That(log.FrameFormat.FormatId, Is.EqualTo(custom.FormatId));
+            }
+
+            // Reopen WITHOUT passing frameFormat -> must auto-detect from VHRLOG01 preamble
+            using (var log = SecureLog.Open(dir))
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(log.FrameFormat.FormatId, Is.EqualTo(custom.FormatId));
+                    Assert.That(log.EntryCount, Is.EqualTo(1));
+                    Assert.That(log.VerifyEntry(0), Is.True);
+                });
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    private sealed class TestExtendedFrameFormat : FrameFormat
+    {
+        public override byte   FormatId   => 42;
+        public override string Name       => "test-v1";
+        public override int    HeaderSize => 16;
+
+        public override void EncodeHeader(Span<byte> dest, long timestamp, int payloadLength)
+        {
+            BinaryPrimitives.WriteInt64BigEndian(dest[..8],    timestamp);
+            BinaryPrimitives.WriteInt32BigEndian(dest[8..12],  payloadLength);
+            BinaryPrimitives.WriteUInt32BigEndian(dest[12..16], 0xCAFEBABEu);
+        }
+
+        public override void DecodeHeader(ReadOnlySpan<byte> src, out long timestamp, out int payloadLength)
+        {
+            timestamp     = BinaryPrimitives.ReadInt64BigEndian(src[..8]);
+            payloadLength = BinaryPrimitives.ReadInt32BigEndian(src[8..12]);
+            if (BinaryPrimitives.ReadUInt32BigEndian(src[12..16]) != 0xCAFEBABEu)
+                throw new InvalidDataException("Bad extended frame tag.");
+        }
+    }
+
+    private sealed class ConflictingZeroFormat : FrameFormat
+    {
+        public override byte   FormatId   => 0;
+        public override string Name       => "bad-zero";
+        public override int    HeaderSize => 12;
+        public override void EncodeHeader(Span<byte> dest, long timestamp, int payloadLength) { }
+        public override void DecodeHeader(ReadOnlySpan<byte> src, out long timestamp, out int payloadLength)
+            { timestamp = 0; payloadLength = 0; }
     }
 }

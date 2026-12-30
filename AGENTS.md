@@ -7,7 +7,7 @@ Guidance for AI coding agents working in this repository (`Vanaheimr.Mmr` / `Mer
 `Vanaheimr.Mmr` is a C# / .NET 11 implementation of an append-only **Merkle Mountain Range (MMR)** for tamper-evident log files, including:
 
 - Inclusion proofs (current and historical) and append-only consistency proofs
-- File-backed `SecureLog` with pluggable `FrameFormat`, crash recovery, and idempotent replay protection (`producers.idx`)
+- File-backed `SecureLog` with extensible `FrameFormat` registry, 3-file (+ `producers.idx`) power-loss recovery, bounded idempotent replay protection, optional `ILogger`, and segment-based `RotatingSecureLog` (`VHRSEG01` genesis anchors)
 - `AsyncSecureLog` with bounded `Channel<T>`, batch flushing, and watermark-based `FlushAsync` barriers
 - Snapshot signing & verification with ECDSA (P-256/384/521 via .NET `ECDsa`), EdDSA (Ed25519/Ed448), and Post-Quantum Cryptography (ML-DSA-44/65/87, SLH-DSA via native .NET 11 `MLDsa`/`SlhDsa` with automatic BouncyCastle fallback via `PqcBackend`), including optional signer-cert chain validation
 - RFC 3161 trusted timestamping (`Rfc3161TimestampClient` with SHA-2 & SHA-3 support) and RFC 4998 Evidence Record Syntax (`EvidenceRecord`) for long-term validation
@@ -27,7 +27,7 @@ MerkleMountainRange.slnx
 │   ├── MerkleMountainRange_CLI.csproj
 │   ├── Program.cs                     # Entry point & command dispatch
 │   └── Cli/                           # Subcommands (selftest, info, verify, sign, verify-snapshot, keygen, ers), CliArgs, CliLogger, JsonOutput
-└── MerkleMountainRange_Tests/         # NUnit 4 test suite (namespace: Vanaheimr.Mmr.Tests)
+└── MerkleMountainRange_Tests/         # NUnit 5 test suite (namespace: Vanaheimr.Mmr.Tests)
 ```
 
 ## Build, Run & Test Commands
@@ -81,9 +81,9 @@ Do **not** change existing magic headers, domain-separation tags, endianness, or
 
 ## Coding Conventions
 
-- `.NET 11` (`net11.0`), `<Nullable>enable</Nullable>`, `<ImplicitUsings>enable</ImplicitUsings>`.
+- `.NET 11` (`net11.0`), `<Features>$(Features);runtime-async=on</Features>`, `<Nullable>enable</Nullable>`, `<ImplicitUsings>enable</ImplicitUsings>` (must be preserved in all `.csproj` files, including any new projects).
 - Prefer file-scoped namespaces, `sealed` classes/records, `Span<byte>` / `ReadOnlySpan<byte>`, and `System.Buffers.Binary.BinaryPrimitives`.
-- XML doc comments across the library are written in German; preserve clarity and consistency when adding public APIs.
+- XML doc comments and inline comments across the repository are written in English; preserve clarity and consistency when adding public APIs.
 - All filesystem tests must use isolated temp directories (`Path.GetTempPath()` + unique GUID) and clean up in `[TearDown]` / `finally`.
 
 ## Verification Checklist Before Finishing Changes

@@ -1,24 +1,24 @@
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Auswahl des Krypto-Backends für Post-Quantum-Algorithmen (ML-DSA, SLH-DSA).
+/// Selects the cryptographic backend for Post-Quantum algorithms (ML-DSA, SLH-DSA).
 /// </summary>
 public enum PqcBackend
 {
     /// <summary>
-    /// Nutzt natives .NET <c>MLDsa</c>/<c>SlhDsa</c>, wenn die Plattform es unterstützt,
-    /// und fällt ansonsten automatisch auf BouncyCastle zurück.
+    /// Uses native .NET <c>MLDsa</c>/<c>SlhDsa</c> when supported by the OS,
+    /// falling back automatically to BouncyCastle otherwise.
     /// </summary>
     Auto,
 
     /// <summary>
-    /// Erzwingt natives .NET <c>MLDsa</c>/<c>SlhDsa</c> (wirft <see cref="PlatformNotSupportedException"/>,
-    /// falls das Betriebssystem den Algorithmus nicht bereitstellt).
+    /// Forces native .NET <c>MLDsa</c>/<c>SlhDsa</c> (throws <see cref="PlatformNotSupportedException"/>
+    /// if the operating system does not support the algorithm).
     /// </summary>
     Native,
 
     /// <summary>
-    /// Erzwingt BouncyCastle.Cryptography (plattformunabhängige Managed-Implementierung).
+    /// Forces BouncyCastle.Cryptography (cross-platform managed implementation).
     /// </summary>
     BouncyCastle,
 }

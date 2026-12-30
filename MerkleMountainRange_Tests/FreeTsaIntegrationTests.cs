@@ -37,7 +37,7 @@ public class FreeTsaIntegrationTests
         {
             using var ping = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             _ = await ping.GetAsync(FreeTsaUrl, HttpCompletionOption.ResponseHeadersRead);
-            // POST-only endpoint — wir akzeptieren auch 405/501 als "erreichbar".
+            // POST-only endpoint — accept 405/501 as reachable.
         }
         catch (Exception ex)
         {
@@ -61,7 +61,7 @@ public class FreeTsaIntegrationTests
 
         Assert.That(signed.Rfc3161Token, Is.Not.Null.And.Not.Empty);
 
-        // Verify ohne Trust-Anchor: Token-Eigensignatur reicht
+        // Verify without trust anchor: self-signed token signature suffices
         using var verifier = (EcdsaLocalVerifier)signer.ToVerifier();
         using var v = SnapshotVerifier.Verify(signed, verifier);
         Assert.Multiple(() =>
@@ -89,23 +89,23 @@ public class FreeTsaIntegrationTests
         var snapshotSigner = new SnapshotSigner(signer, tsa);
         var signed = await snapshotSigner.SignAsync(snap, "ers-itest");
 
-        // 1) ER aus Snapshot promovieren
+        // 1) Promote ER from snapshot
         var er = EvidenceRecord.FromSignedSnapshot(signed, HashAlgorithmName.SHA256);
         Assert.That(er.Chains.Count, Is.EqualTo(1));
         Assert.That(er.Chains[0].ArchiveTimeStamps.Count, Is.EqualTo(1));
 
-        // 2) Time-Renewal: zweites TSA-Token an dieselbe Chain hängen
+        // 2) Time renewal: append a second TSA token to the same chain
         var renewed = await er.RenewTimestampAsync(tsa);
         Assert.That(renewed.Chains[^1].ArchiveTimeStamps.Count, Is.EqualTo(2));
 
-        // 3) Verify gegen Original-Daten
+        // 3) Verify against original data
         byte[] originalData = signed.Record.ToCanonicalBytes();
         bool ok = renewed.Verify(originalData, out var details);
         Assert.That(ok, Is.True, $"verify failed: {string.Join("; ", details.SelectMany(d => d.Warnings))}");
         Assert.That(details.Count, Is.EqualTo(2));
         Assert.That(details.All(d => d.Valid), Is.True);
 
-        // 4) Hash-Renewal: neue Chain mit SHA-512 starten
+        // 4) Hash-tree renewal: start a new chain with SHA-512
         var renewed2 = await renewed.RenewHashAlgorithmAsync(originalData, HashAlgorithmName.SHA512, tsa);
         Assert.That(renewed2.Chains.Count, Is.EqualTo(2));
         bool ok2 = renewed2.Verify(originalData, out var details2);

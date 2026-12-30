@@ -1,13 +1,13 @@
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Pluggable lokaler Verifier — Gegenstück zu <see cref="ILocalSigner"/>.
+/// Pluggable local verifier — counterpart to <see cref="ILocalSigner"/>.
 /// </summary>
 public interface ILocalVerifier
 {
-    /// <summary>OID des Signatur-Algorithmus, den dieser Verifier prüft.</summary>
+    /// <summary>OID of the signature algorithm verified by this instance.</summary>
     string AlgorithmOid { get; }
 
-    /// <summary>Liefert true, wenn die Signatur über data unter dem Public Key gültig ist.</summary>
+    /// <summary>Returns true if the signature over data is valid under the public key.</summary>
     bool Verify(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 }

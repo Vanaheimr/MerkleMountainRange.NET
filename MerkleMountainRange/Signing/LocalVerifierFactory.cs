@@ -3,14 +3,14 @@ using System.Security.Cryptography;
 namespace Vanaheimr.Mmr.Signing;
 
 /// <summary>
-/// Factory die anhand der gewünschten OID den richtigen Verifier-Pfad wählt
-/// (inkl. nativer .NET-PQC-Option mit BouncyCastle-Fallback).
+/// Factory that selects the appropriate verifier implementation for a given OID
+/// (including native .NET PQC with automatic BouncyCastle fallback).
 /// </summary>
 public static class LocalVerifierFactory
 {
     /// <summary>
-    /// Baut einen Verifier passend zur OID <paramref name="signatureAlgorithmOid"/>
-    /// aus einer PEM-codierten Public-Key-Datei.
+    /// Creates a verifier matching <paramref name="signatureAlgorithmOid"/>
+    /// from a PEM-encoded public key file.
     /// </summary>
     public static ILocalVerifier LoadFromPem(
         string     pubKeyPemPath,
@@ -51,7 +51,7 @@ public static class LocalVerifierFactory
         return BouncyCastleLocalVerifier.LoadFromPem(pubKeyPemPath);
     }
 
-    /// <summary>Variante ohne explizite OID — versucht nativ PQC (sofern aktiviert), BouncyCastle, dann ECDSA.</summary>
+    /// <summary>Overload without explicit OID: tries native PQC (if enabled), BouncyCastle, then ECDSA.</summary>
     public static ILocalVerifier LoadFromPem(string pubKeyPemPath, PqcBackend pqcBackend = PqcBackend.Auto)
     {
         ArgumentNullException.ThrowIfNull(pubKeyPemPath);

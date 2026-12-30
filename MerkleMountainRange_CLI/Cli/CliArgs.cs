@@ -34,7 +34,7 @@ internal static class CliArgs
             if (args[i].StartsWith('-'))
             {
                 if (!BooleanFlags.Contains(args[i]))
-                    i++; // Option mit Wert überspringen
+                    i++; // skip option value
                 continue;
             }
             if (seen++ == index) return args[i];

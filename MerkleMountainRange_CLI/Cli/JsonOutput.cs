@@ -14,12 +14,12 @@ internal static class JsonOutput
 
     public static void Write<T>(T value)
     {
-        // stdout — die menschlichen Logs gehen über CliLogger nach stderr.
+        // stdout — human-readable logs go to stderr via CliLogger.
         Console.Out.Write(JsonSerializer.Serialize(value, _opts));
         Console.Out.WriteLine();
     }
 
-    /// <summary>byte[]-Felder werden als hex-String serialisiert (kein base64).</summary>
+    /// <summary>Serializes byte[] fields as hex strings (instead of Base64).</summary>
     private sealed class HexBytesConverter : JsonConverter<byte[]>
     {
         public override byte[]? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -33,7 +33,7 @@ internal static class JsonOutput
     }
 }
 
-// ---- DTOs für strukturierte CLI-Outputs ----
+// ---- DTOs for structured CLI outputs ----
 
 internal sealed record InfoJsonResult(
     string  Command,

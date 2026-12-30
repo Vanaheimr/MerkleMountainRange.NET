@@ -217,6 +217,10 @@ namespace Vanaheimr.Mmr.Signing
             int count = BinaryPrimitives.ReadUInt16BigEndian(raw);
             raw = raw[2..];
 
+            // Each attribute requires at least 2B keyLen + 4B valLen = 6 bytes; guard before allocating.
+            if (count > raw.Length / 6)
+                throw new InvalidDataException($"Attribute count {count} exceeds available bytes ({raw.Length}).");
+
             var dict = new Dictionary<string,string>(count, StringComparer.Ordinal);
             for (int i = 0; i < count; i++)
             {

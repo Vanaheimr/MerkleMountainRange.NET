@@ -105,6 +105,86 @@ namespace Vanaheimr.Mmr.Tests
             using (var rlog = RotatingSecureLog.Open(_dir, policy))
                 Assert.That(rlog.VerifyChain(), Is.False);
         }
+
+        [Test]
+        public void VerifyChain_Rejects_Deleted_Middle_Segment()
+        {
+            var policy = new RotationPolicy(MaxEntriesPerSegment: 3, MaxBytesPerSegment: 1024 * 1024);
+
+            using (var rlog = RotatingSecureLog.Open(_dir, policy))
+            {
+                for (int i = 0; i < 10; i++)
+                    rlog.Append($"msg-{i}");
+                Assert.That(rlog.GetSegmentIds().Count, Is.GreaterThanOrEqualTo(3));
+                Assert.That(rlog.VerifyChain(), Is.True);
+            }
+
+            // Delete middle segment seg-000001 -> gap between seg-000000 and seg-000002 MUST fail!
+            Directory.Delete(Path.Combine(_dir, "seg-000001"), recursive: true);
+
+            Assert.That(RotatingSecureLog.VerifyChainReadOnly(_dir, out int segCount), Is.False);
+            Assert.That(segCount, Is.GreaterThanOrEqualTo(2));
+
+            using (var rlog = RotatingSecureLog.Open(_dir, policy))
+                Assert.That(rlog.VerifyChain(), Is.False);
+        }
+
+        [Test]
+        public void MaxBytesPerSegment_Rotates_Without_Empty_Genesis_Segments_On_Oversized_Payloads()
+        {
+            var policy = new RotationPolicy(MaxEntriesPerSegment: 100, MaxBytesPerSegment: 128);
+
+            using var rlog = RotatingSecureLog.Open(_dir, policy);
+            byte[] bigPayload = new byte[200];
+            Array.Fill(bigPayload, (byte)'X');
+
+            var r0 = rlog.Append(bigPayload);
+            var r1 = rlog.Append(bigPayload);
+            var r2 = rlog.Append(bigPayload);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(r0.SegmentId, Is.EqualTo(0));
+                Assert.That(r1.SegmentId, Is.EqualTo(1));
+                Assert.That(r2.SegmentId, Is.EqualTo(2));
+                Assert.That(rlog.GetSegmentIds(), Is.EqualTo(new[] { 0, 1, 2 }));
+                Assert.That(rlog.VerifyChain(), Is.True);
+            });
+
+            // Every segment > 0 must have genesis anchor + 1 data entry (never an empty genesis-only segment)
+            using var seg1 = rlog.OpenSegment(1);
+            using var seg2 = rlog.OpenSegment(2); // active segment!
+            Assert.Multiple(() =>
+            {
+                Assert.That(seg1.EntryCount, Is.EqualTo(2));
+                Assert.That(seg2.EntryCount, Is.EqualTo(2));
+            });
+        }
+
+        [Test]
+        public void RotateNow_And_OpenSegment_On_Active_Segment_Work_Cleanly()
+        {
+            var policy = new RotationPolicy(MaxEntriesPerSegment: 100, MaxBytesPerSegment: 1024 * 1024);
+
+            using var rlog = RotatingSecureLog.Open(_dir, policy);
+            rlog.Append("seg0-entry");
+            int seg1Id = rlog.RotateNow();
+            Assert.That(seg1Id, Is.EqualTo(1));
+            rlog.Append("seg1-entry");
+
+            // OpenSegment on the currently active segment must work read-only without file-sharing errors
+            using var activeSeg = rlog.OpenSegment(rlog.CurrentSegmentId);
+            Assert.Multiple(() =>
+            {
+                Assert.That(activeSeg.IsReadOnly, Is.True);
+                Assert.That(activeSeg.EntryCount, Is.EqualTo(2));
+                Assert.That(rlog.VerifyChain(), Is.True);
+            });
+
+            string missingRoot = Path.Combine(_dir, "does-not-exist");
+            Assert.Throws<DirectoryNotFoundException>(() => RotatingSecureLog.VerifyChainReadOnly(missingRoot));
+            Assert.That(Directory.Exists(missingRoot), Is.False);
+        }
     }
 
 }

@@ -18,12 +18,14 @@ namespace Vanaheimr.Mmr
 
         private readonly SafeFileHandle _handle;
         private readonly Lock           _writeLock = new();
+        private readonly bool           _readOnly;
         private long                    _size;
         private int                     _disposed;
 
-        public int    HashSize { get; }
-        public long   Size     => Volatile.Read(ref _size);
-        public string Path     { get; }
+        public int    HashSize   { get; }
+        public long   Size       => Volatile.Read(ref _size);
+        public string Path       { get; }
+        public bool   IsReadOnly => _readOnly;
 
         public static FileMmrStore Open(string path, int hashSize)
         {
@@ -38,7 +40,7 @@ namespace Vanaheimr.Mmr
                 FileOptions.None);
             try
             {
-                return new FileMmrStore(handle, hashSize, path);
+                return new FileMmrStore(handle, hashSize, path, readOnly: false);
             }
             catch
             {
@@ -47,15 +49,46 @@ namespace Vanaheimr.Mmr
             }
         }
 
-        private FileMmrStore(SafeFileHandle handle, int hashSize, string path)
+        /// <summary>
+        /// Opens an existing MMR store file in strictly read-only mode without creating,
+        /// initializing, or truncating the file on disk. Throws <see cref="FileNotFoundException"/>
+        /// or <see cref="DirectoryNotFoundException"/> if the file does not exist.
+        /// </summary>
+        public static FileMmrStore OpenReadOnly(string path, int expectedHashSize)
         {
-            _handle  = handle;
-            HashSize = hashSize;
-            Path     = path;
+            if (expectedHashSize <= 0)
+                throw new ArgumentOutOfRangeException(nameof(expectedHashSize), "Hash size must be positive.");
+
+            var handle = File.OpenHandle(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite,
+                FileOptions.None);
+            try
+            {
+                return new FileMmrStore(handle, expectedHashSize, path, readOnly: true);
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        private FileMmrStore(SafeFileHandle handle, int hashSize, string path, bool readOnly)
+        {
+            _handle   = handle;
+            _readOnly = readOnly;
+            HashSize  = hashSize;
+            Path      = path;
 
             long fileLen = RandomAccess.GetLength(handle);
             if (fileLen == 0)
             {
+                if (readOnly)
+                    throw new InvalidDataException($"File '{path}' too small for MMR header.");
+
                 Span<byte> header = stackalloc byte[HeaderSize];
                 Magic.CopyTo(header[..8]);
                 BinaryPrimitives.WriteInt32BigEndian(header[8..12], Version);
@@ -89,9 +122,13 @@ namespace Vanaheimr.Mmr
 
             if (extra != 0 || validCount != count)
             {
-                // Crash recovery: truncate any trailing partial hash and/or incomplete peak rollup
-                RandomAccess.SetLength(handle, HeaderSize + validCount * hashSize);
-                RandomAccess.FlushToDisk(handle);
+                if (!readOnly)
+                {
+                    // Crash recovery: truncate any trailing partial hash and/or incomplete peak rollup
+                    RandomAccess.SetLength(handle, HeaderSize + validCount * hashSize);
+                    RandomAccess.FlushToDisk(handle);
+                }
+                // In read-only mode, expose the consistent in-memory view without mutating disk.
                 count = validCount;
             }
 
@@ -100,6 +137,8 @@ namespace Vanaheimr.Mmr
 
         public void Append(ReadOnlySpan<byte> hash)
         {
+            if (_readOnly)
+                throw new InvalidOperationException("Cannot append to a read-only FileMmrStore.");
             if (hash.Length != HashSize)
                 throw new ArgumentException($"Expected {HashSize} bytes, got {hash.Length}.", nameof(hash));
 
@@ -136,6 +175,9 @@ namespace Vanaheimr.Mmr
 
         public void Flush()
         {
+            if (_readOnly)
+                return;
+
             lock (_writeLock)
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
@@ -145,6 +187,8 @@ namespace Vanaheimr.Mmr
 
         public void Truncate(long newSize)
         {
+            if (_readOnly)
+                throw new InvalidOperationException("Cannot truncate a read-only FileMmrStore.");
             if (newSize < 0 || !MmrPosition.IsValidSize(newSize))
                 throw new ArgumentOutOfRangeException(nameof(newSize),
                     $"Truncate target {newSize} must be a non-negative valid MMR size.");
@@ -170,8 +214,11 @@ namespace Vanaheimr.Mmr
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 1)
                     return;
-                try   { RandomAccess.FlushToDisk(_handle); }
-                catch { /* ignore on dispose */ }
+                if (!_readOnly)
+                {
+                    try   { RandomAccess.FlushToDisk(_handle); }
+                    catch { /* ignore on dispose */ }
+                }
                 _handle.Dispose();
             }
         }

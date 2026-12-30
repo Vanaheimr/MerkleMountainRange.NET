@@ -46,8 +46,11 @@ namespace Vanaheimr.Mmr.Signing
         public static NativePqcLocalVerifier LoadFromPem(string publicPemPath, SignatureAlgorithm? expectedAlgorithm = null)
         {
             ArgumentNullException.ThrowIfNull(publicPemPath);
-            string pem = File.ReadAllText(publicPemPath);
+            return FromPem(File.ReadAllText(publicPemPath), expectedAlgorithm);
+        }
 
+        internal static NativePqcLocalVerifier FromPem(string pem, SignatureAlgorithm? expectedAlgorithm = null)
+        {
             if (expectedAlgorithm is { } alg)
             {
                 if (SignatureAlgorithmInfo.IsMlDsa(alg))
@@ -104,7 +107,68 @@ namespace Vanaheimr.Mmr.Signing
             if (!MLDsa.IsSupported && !SlhDsa.IsSupported)
                 throw new PlatformNotSupportedException("Native .NET PQC (MLDsa/SlhDsa) is not supported on this platform.");
 
-            throw new InvalidDataException($"Could not import PQC public key from '{publicPemPath}'.");
+            throw new InvalidDataException("Could not import PQC public key from PEM.");
+        }
+
+        public static NativePqcLocalVerifier FromSpkiDer(ReadOnlySpan<byte> spkiDer, SignatureAlgorithm? expectedAlgorithm = null)
+        {
+            if (expectedAlgorithm is { } alg)
+            {
+                if (SignatureAlgorithmInfo.IsMlDsa(alg))
+                {
+                    if (!MLDsa.IsSupported)
+                        throw new PlatformNotSupportedException($"Native .NET MLDsa is not supported on this platform ({alg}).");
+                    var key = MLDsa.ImportSubjectPublicKeyInfo(spkiDer);
+                    try
+                    {
+                        if (NativePqcLocalSigner.FromMlDsaAlgorithm(key.Algorithm) != alg)
+                            throw new InvalidDataException($"SPKI key algorithm {key.Algorithm.Name} does not match expected {alg}.");
+                        return new NativePqcLocalVerifier(key);
+                    }
+                    catch
+                    {
+                        key.Dispose();
+                        throw;
+                    }
+                }
+
+                if (SignatureAlgorithmInfo.IsSlhDsa(alg))
+                {
+                    if (!SlhDsa.IsSupported)
+                        throw new PlatformNotSupportedException($"Native .NET SlhDsa is not supported on this platform ({alg}).");
+                    var key = SlhDsa.ImportSubjectPublicKeyInfo(spkiDer);
+                    try
+                    {
+                        if (NativePqcLocalSigner.FromSlhDsaAlgorithm(key.Algorithm) != alg)
+                            throw new InvalidDataException($"SPKI key algorithm {key.Algorithm.Name} does not match expected {alg}.");
+                        return new NativePqcLocalVerifier(key);
+                    }
+                    catch
+                    {
+                        key.Dispose();
+                        throw;
+                    }
+                }
+
+                throw new ArgumentException($"{alg} is not a PQC algorithm.", nameof(expectedAlgorithm));
+            }
+
+            if (MLDsa.IsSupported)
+            {
+                try { return new NativePqcLocalVerifier(MLDsa.ImportSubjectPublicKeyInfo(spkiDer)); }
+                catch (CryptographicException) { /* try SLH-DSA */ }
+            }
+
+            if (SlhDsa.IsSupported)
+            {
+                try { return new NativePqcLocalVerifier(SlhDsa.ImportSubjectPublicKeyInfo(spkiDer)); }
+                catch (CryptographicException) { /* not SLH-DSA */ }
+            }
+
+            if (!MLDsa.IsSupported && !SlhDsa.IsSupported)
+                throw new PlatformNotSupportedException("Native .NET PQC (MLDsa/SlhDsa) is not supported on this platform.");
+
+            throw new InvalidDataException("Could not import PQC public key from SPKI DER.");
         }
 
         public void Dispose()
@@ -114,6 +178,6 @@ namespace Vanaheimr.Mmr.Signing
         }
     }
 
-#pragma warning restore SYSLIB5006
+    #pragma warning restore SYSLIB5006
 
 }

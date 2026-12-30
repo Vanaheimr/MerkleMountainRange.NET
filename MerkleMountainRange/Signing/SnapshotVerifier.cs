@@ -45,13 +45,14 @@ namespace Vanaheimr.Mmr.Signing
 
             var warnings = new List<string>();
 
-            if (verifier.AlgorithmOid != signed.LocalSignatureAlgorithmOid)
+            bool oidMatches = string.Equals(verifier.AlgorithmOid, signed.LocalSignatureAlgorithmOid, StringComparison.Ordinal);
+            if (!oidMatches)
                 warnings.Add(
                     $"Verifier OID {verifier.AlgorithmOid} differs from snapshot OID " +
                     $"{signed.LocalSignatureAlgorithmOid}.");
 
-            var canonical = signed.Record.ToCanonicalBytes();
-            bool localOk  = verifier.Verify(canonical, signed.LocalSignature);
+            var canonical = signed.RawRecordBytes;
+            bool localOk  = oidMatches && verifier.Verify(canonical, signed.LocalSignature);
 
             // RFC 3161
             bool tsaPresent           = signed.Rfc3161Token is { Length: > 0 };
@@ -199,7 +200,28 @@ namespace Vanaheimr.Mmr.Signing
                 return false;
             }
 
-            if (!SignatureAlgorithmInfo.IsBouncyCastle(alg.Value))
+            if (SignatureAlgorithmInfo.IsHybrid(alg.Value))
+            {
+                try
+                {
+                    var bcCert  = new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(certDer);
+                    byte[] spki = bcCert.CertificateStructure.SubjectPublicKeyInfo.GetEncoded();
+                    using var hybVerifier = HybridLocalVerifier.FromSpkiDer(spki, alg.Value);
+                    if (!hybVerifier.Verify(canonicalData, signature))
+                    {
+                        warnings.Add("Embedded signer certificate public key does not match the hybrid local signature.");
+                        return false;
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add($"Failed to verify hybrid signer certificate binding: {ex.Message}");
+                    return false;
+                }
+            }
+
+            if (SignatureAlgorithmInfo.IsEcdsa(alg.Value))
             {
                 using var certEc = cert.GetECDsaPublicKey();
                 if (certEc is null)

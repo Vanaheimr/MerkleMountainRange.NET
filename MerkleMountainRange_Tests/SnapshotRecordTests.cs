@@ -154,6 +154,87 @@ namespace Vanaheimr.Mmr.Tests
             byte[] withTrailing = signed.Serialize().Concat(new byte[] { 0xFF }).ToArray();
             Assert.Throws<InvalidDataException>(() => SignedSnapshot.Parse(withTrailing));
         }
+
+        [Test]
+        public void V1_SignedSnapshot_Preserves_RawRecordBytes_For_Verification_And_RoundTrip()
+        {
+            byte[] v1Bytes = BuildV1Bytes();
+            var    v1Rec   = SnapshotRecord.ParseCanonical(v1Bytes);
+
+            using var signer   = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
+            using var verifier = (EcdsaLocalVerifier)signer.ToVerifier();
+            byte[] sig = signer.Sign(v1Bytes);
+
+            var signedV1 = new SignedSnapshot(
+                record:                     v1Rec,
+                rfc3161Token:               null,
+                localSignatureAlgorithmOid: signer.AlgorithmOid,
+                localSignature:             sig,
+                signerCertificateDer:       null,
+                rawRecordBytes:             v1Bytes);
+
+            byte[] wire   = signedV1.Serialize();
+            var    parsed = SignedSnapshot.Parse(wire);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(parsed.RawRecordBytes, Is.EqualTo(v1Bytes));
+                Assert.That(parsed.Serialize(),    Is.EqualTo(wire));
+            });
+
+            using var vOk = SnapshotVerifier.Verify(parsed, verifier);
+            Assert.Multiple(() =>
+            {
+                Assert.That(vOk.LocalSignatureValid, Is.True);
+                Assert.That(vOk.OverallValid,        Is.True);
+            });
+
+            // Mutating Record via `with` must invalidate RawRecordBytes and break verification
+            var tamperedRoot = (byte[])parsed.Record.Root.Clone();
+            tamperedRoot[0] ^= 0xFF;
+            var tampered = parsed with { Record = parsed.Record with { Root = tamperedRoot } };
+            using var vBad = SnapshotVerifier.Verify(tampered, verifier);
+            Assert.That(vBad.LocalSignatureValid, Is.False);
+        }
+
+        [Test]
+        public void SnapshotVerifier_Fails_On_Algorithm_Oid_Mismatch()
+        {
+            using var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
+            using var verifier = (EcdsaLocalVerifier)signer.ToVerifier();
+
+            var rec = MakeRecord();
+            byte[] sig = signer.Sign(rec.ToCanonicalBytes());
+
+            // Claim a different OID in the SignedSnapshot envelope
+            var mismatched = new SignedSnapshot(
+                Record:                     rec,
+                Rfc3161Token:               null,
+                LocalSignatureAlgorithmOid: SignatureAlgorithmInfo.OidEcdsaWithSha384,
+                LocalSignature:             sig,
+                SignerCertificateDer:       null);
+
+            using var res = SnapshotVerifier.Verify(mismatched, verifier);
+            Assert.Multiple(() =>
+            {
+                Assert.That(res.LocalSignatureValid, Is.False);
+                Assert.That(res.OverallValid,        Is.False);
+                Assert.That(res.Warnings.Any(w => w.Contains("differs from snapshot OID")), Is.True);
+            });
+        }
+
+        [Test]
+        public void Oversized_Attribute_Count_Throws_InvalidDataException_Before_Allocation()
+        {
+            byte[] v2 = MakeRecord().ToCanonicalBytes();
+            // Replace final 4-byte attrBlockLen=0 with 2-byte attrBlock claiming count=65535
+            byte[] forged = new byte[v2.Length + 2];
+            Buffer.BlockCopy(v2, 0, forged, 0, v2.Length - 4);
+            BinaryPrimitives.WriteInt32BigEndian(forged.AsSpan(v2.Length - 4, 4), 2);
+            BinaryPrimitives.WriteUInt16BigEndian(forged.AsSpan(v2.Length, 2), ushort.MaxValue);
+
+            Assert.Throws<InvalidDataException>(() => SnapshotRecord.ParseCanonical(forged));
+        }
     }
 
 }

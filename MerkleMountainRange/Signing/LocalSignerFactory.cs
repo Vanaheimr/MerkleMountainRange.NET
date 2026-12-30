@@ -19,7 +19,10 @@ namespace Vanaheimr.Mmr.Signing
             SignatureAlgorithm algorithm,
             PqcBackend         pqcBackend = PqcBackend.Auto)
         {
-            if (!SignatureAlgorithmInfo.IsBouncyCastle(algorithm))
+            if (SignatureAlgorithmInfo.IsHybrid(algorithm))
+                return HybridLocalSigner.Generate(algorithm, pqcBackend);
+
+            if (SignatureAlgorithmInfo.IsEcdsa(algorithm))
                 return EcdsaLocalSigner.Generate(algorithm);
 
             if (SignatureAlgorithmInfo.IsPqc(algorithm))
@@ -35,8 +38,8 @@ namespace Vanaheimr.Mmr.Signing
         }
 
         /// <summary>
-        /// Loads a signer from a PEM private key file.
-        /// For PQC algorithms, tries the native .NET path first according to <paramref name="pqcBackend"/>
+        /// Loads a signer from a PEM private key file (ECDSA, EdDSA, PQC, or Hybrid).
+        /// For PQC and Hybrid algorithms, tries the native .NET path first according to <paramref name="pqcBackend"/>
         /// and transparently falls back to BouncyCastle in <see cref="PqcBackend.Auto"/> mode.
         /// </summary>
         public static ILocalSigner LoadFromPem(
@@ -48,6 +51,11 @@ namespace Vanaheimr.Mmr.Signing
         {
             ArgumentNullException.ThrowIfNull(privatePemPath);
 
+            // Read files up front so FileNotFoundException / DirectoryNotFoundException
+            // always propagate cleanly and are never swallowed by fallback catch blocks.
+            string  privatePem = File.ReadAllText(privatePemPath);
+            string? publicPem  = publicPemPath is null ? null : File.ReadAllText(publicPemPath);
+
             byte[]? certDer = null;
             if (certPemPath is not null)
             {
@@ -57,42 +65,61 @@ namespace Vanaheimr.Mmr.Signing
 
             if (algorithm is { } alg)
             {
-                if (!SignatureAlgorithmInfo.IsBouncyCastle(alg))
-                    return EcdsaLocalSigner.LoadFromPem(privatePemPath, HashForEcdsa(alg), certPemPath);
+                if (SignatureAlgorithmInfo.IsHybrid(alg))
+                    return HybridLocalSigner.FromPem(privatePem, alg, certDer, pqcBackend);
+
+                if (SignatureAlgorithmInfo.IsEcdsa(alg))
+                    return EcdsaLocalSigner.FromPem(privatePem, HashForEcdsa(alg), certDer);
 
                 if (SignatureAlgorithmInfo.IsPqc(alg))
                 {
                     if (pqcBackend == PqcBackend.Native)
-                        return NativePqcLocalSigner.LoadFromPem(privatePemPath, alg, certDer);
+                        return NativePqcLocalSigner.FromPem(privatePem, alg, certDer);
 
                     if (pqcBackend == PqcBackend.Auto && SignatureAlgorithmInfo.IsNativePqcSupported(alg))
                     {
-                        try { return NativePqcLocalSigner.LoadFromPem(privatePemPath, alg, certDer); }
+                        try { return NativePqcLocalSigner.FromPem(privatePem, alg, certDer); }
                         catch (PlatformNotSupportedException) { /* fallback to BouncyCastle */ }
                         catch (CryptographicException) { /* fallback to BouncyCastle */ }
                     }
                 }
 
-                return BouncyCastleLocalSigner.LoadFromPem(privatePemPath, publicPemPath, certDer);
+                return BouncyCastleLocalSigner.FromPem(privatePem, publicPem, certDer);
+            }
+
+            // Auto-detect hybrid PKCS#8 outer OID first
+            if (HybridLocalSigner.TryReadPkcs8OuterOid(privatePem, out string? outerOid)
+                && outerOid is not null
+                && SignatureAlgorithmInfo.FromOid(outerOid) is { } detectedAlg
+                && SignatureAlgorithmInfo.IsHybrid(detectedAlg))
+            {
+                return HybridLocalSigner.FromPem(privatePem, detectedAlg, certDer, pqcBackend);
             }
 
             // Without explicit algorithm: native PQC (if requested/supported) -> BouncyCastle -> ECDSA
             if (pqcBackend == PqcBackend.Native)
-                return NativePqcLocalSigner.LoadFromPem(privatePemPath, null, certDer);
+                return NativePqcLocalSigner.FromPem(privatePem, null, certDer);
 
             if (pqcBackend == PqcBackend.Auto)
             {
-                try { return NativePqcLocalSigner.LoadFromPem(privatePemPath, null, certDer); }
-                catch { /* not a native PQC key or unsupported */ }
+                try { return NativePqcLocalSigner.FromPem(privatePem, null, certDer); }
+                catch (Exception ex) when (ex is CryptographicException or InvalidDataException or NotSupportedException or PlatformNotSupportedException)
+                {
+                    /* not a native PQC key or unsupported */
+                }
             }
 
-            try { return BouncyCastleLocalSigner.LoadFromPem(privatePemPath, publicPemPath, certDer); }
-            catch { return EcdsaLocalSigner.LoadFromPem(privatePemPath, certPemPath: certPemPath); }
+            try { return BouncyCastleLocalSigner.FromPem(privatePem, publicPem, certDer); }
+            catch (Exception ex) when (ex is CryptographicException or InvalidDataException or NotSupportedException or FormatException or ArgumentException or IOException)
+            {
+                return EcdsaLocalSigner.FromPem(privatePem, hashAlgorithm: null, certDer: certDer);
+            }
         }
 
         /// <summary>Exports the PKCS#8 private key of a local signer as PEM.</summary>
         public static string ExportPrivateKeyPem(ILocalSigner signer) => signer switch
         {
+            HybridLocalSigner       hyb  => hyb.ExportPrivateKeyPem(),
             EcdsaLocalSigner        ec   => ec.ExportPrivateKeyPem(),
             NativePqcLocalSigner    nat  => nat.ExportPrivateKeyPem(),
             BouncyCastleLocalSigner bc   => bc.ExportPrivateKeyPem(),
@@ -102,6 +129,7 @@ namespace Vanaheimr.Mmr.Signing
         /// <summary>Exports the SPKI public key of a local signer as PEM.</summary>
         public static string ExportPublicKeyPem(ILocalSigner signer) => signer switch
         {
+            HybridLocalSigner       hyb  => hyb.ExportPublicKeyPem(),
             EcdsaLocalSigner        ec   => ec.ExportPublicKeyPem(),
             NativePqcLocalSigner    nat  => nat.ExportPublicKeyPem(),
             BouncyCastleLocalSigner bc   => bc.ExportPublicKeyPem(),

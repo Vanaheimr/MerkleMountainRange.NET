@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Vanaheimr.Mmr.Cli;
 
 namespace Vanaheimr.Mmr
@@ -29,7 +30,7 @@ namespace Vanaheimr.Mmr
                 if (verbose) Console.Error.WriteLine(ex.StackTrace);
                 return 2;
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException)
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException or JsonException)
             {
                 Console.Error.WriteLine($"Error: {ex.Message}");
                 if (verbose) Console.Error.WriteLine(ex.StackTrace);
@@ -71,6 +72,9 @@ namespace Vanaheimr.Mmr
             "selftest"                 => Task.FromResult(SelfTestCommand.Run(subArgs)),
             "info"                     => Task.FromResult(InfoCommand.Run(subArgs)),
             "verify"                   => Task.FromResult(VerifyCommand.Run(subArgs)),
+            "append"                   => Task.FromResult(AppendCommand.Run(subArgs)),
+            "verify-chain"             => Task.FromResult(VerifyChainCommand.Run(subArgs)),
+            "check-vectors"            => Task.FromResult(CheckVectorsCommand.Run(subArgs)),
             "sign"                     => SignCommand.RunAsync(subArgs),
             "verify-snapshot"          => Task.FromResult(VerifySnapshotCommand.Run(subArgs)),
             "keygen"                   => Task.FromResult(KeygenCommand.Run(subArgs)),
@@ -85,24 +89,33 @@ namespace Vanaheimr.Mmr
                 Vanaheimr.Mmr — secure log tool
 
                 Global flags (passed anywhere):
-                  --json                   structured JSON output on stdout (info/verify commands)
+                  --json                   structured JSON output on stdout
                   --quiet                  warnings and errors only
                   --verbose                debug-level logging
 
                 Subcommands:
                   selftest                 run all built-in self tests
 
-                  info DIR [--json]        print MMR size, leaf count, current root
+                  info DIR [--json]        print MMR size, leaf count, current root (read-only)
 
-                  verify DIR [--snapshot FILE] [--public-key PEM]
+                  verify DIR [--recover] [--snapshot FILE] [--public-key PEM]
                              [--tsa-trust PEM] [--signer-trust PEM] [--check-revocation]
                              [--pqc-backend auto|native|bouncycastle]
-                                           verify entire log; optionally cross-check against
-                                           a signed snapshot, with optional TSA/signer trust anchors
+                                           verify entire log (read-only by default; --recover runs
+                                           3-file crash recovery before verifying)
+
+                  append DIR --data UTF8 [--producer ID --seq INT64] [--json]
+                                           append an entry to a SecureLog
+
+                  verify-chain ROOT_DIR [--json]
+                                           verify a RotatingSecureLog segment chain (read-only)
+
+                  check-vectors FILE [--json]
+                                           verify frozen golden test vectors (golden-vectors.json)
 
                   sign DIR --key PEM [--cert PEM] [--signer-id ID]
                            [--algorithm NAME] [--pqc-backend auto|native|bouncycastle]
-                           [--tsa URL] [--out FILE]
+                           [--tsa URL] [--tsa-hash ALG] [--out FILE]
                            [--attr KEY=VALUE]*   audit-trail attributes
                                            create a signed snapshot of the log root
 
@@ -118,7 +131,11 @@ namespace Vanaheimr.Mmr
                                  ml-dsa-44 | ml-dsa-65 | ml-dsa-87 |
                                  slh-dsa-sha2-128s | slh-dsa-sha2-128f |
                                  slh-dsa-sha2-192s | slh-dsa-sha2-192f |
-                                 slh-dsa-sha2-256s | slh-dsa-sha2-256f
+                                 slh-dsa-sha2-256s | slh-dsa-sha2-256f |
+                                 hybrid-ed25519-ml-dsa-44 | hybrid-ecdsa-p256-ml-dsa-44 |
+                                 hybrid-ed25519-ml-dsa-65 | hybrid-ecdsa-p384-ml-dsa-65 |
+                                 hybrid-ed448-ml-dsa-87 | hybrid-ecdsa-p521-ml-dsa-87 |
+                                 hybrid-ed25519-slh-dsa-sha2-128f | hybrid-ecdsa-p256-slh-dsa-sha2-128f
 
                   ers create   SNAPSHOT --tsa URL --out ER_FILE [--hash sha256]
                   ers renew-ts ER_FILE  --tsa URL --out ER_FILE

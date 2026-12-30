@@ -111,4 +111,25 @@ namespace Vanaheimr.Mmr.Cli
         bool                  Valid,
         IReadOnlyList<string> Warnings);
 
+    internal sealed record AppendJsonResult(
+        string Command,
+        string Directory,
+        long   LeafIndex,
+        long   LeafPosition,
+        long   MmrSize,
+        long   LeafCount,
+        byte[] Root);
+
+    internal sealed record VerifyChainJsonResult(
+        string Command,
+        string Directory,
+        bool   Verified,
+        int    SegmentCount);
+
+    internal sealed record CheckVectorsJsonResult(
+        string                Command,
+        bool                  Verified,
+        int                   ChecksRun,
+        IReadOnlyList<string> Failures);
+
 }

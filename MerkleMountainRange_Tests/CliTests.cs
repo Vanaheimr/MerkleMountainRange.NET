@@ -66,6 +66,8 @@ namespace Vanaheimr.Mmr.Tests
 
         [TestCase("ecdsa-p384")]
         [TestCase("ml-dsa-65")]
+        [TestCase("hybrid-ed25519-ml-dsa-65")]
+        [TestCase("hybrid-ecdsa-p256-ml-dsa-44")]
         public async Task EndToEnd_Keygen_Sign_Verify_And_Tamper_Detection(string algorithm)
         {
             string logDir   = Path.Combine(_dir, "log");
@@ -182,6 +184,218 @@ namespace Vanaheimr.Mmr.Tests
             Assert.That(await Program.Main([
                 "--json", "verify-snapshot", snapPath, "--public-key", pubPath, "--pqc-backend", "bouncycastle",
             ]), Is.EqualTo(0));
+        }
+
+        [Test]
+        public async Task Cli_Info_And_Verify_ReadOnly_Fail_On_Missing_Dir_Without_Creating_It()
+        {
+            string missingDir = Path.Combine(_dir, "missing-log-dir");
+
+            Assert.That(await Program.Main(["info", missingDir]), Is.EqualTo(1));
+            Assert.That(Directory.Exists(missingDir), Is.False);
+
+            Assert.That(await Program.Main(["verify", missingDir]), Is.EqualTo(1));
+            Assert.That(Directory.Exists(missingDir), Is.False);
+
+            Assert.That(await Program.Main(["verify", missingDir, "--recover"]), Is.EqualTo(1));
+            Assert.That(Directory.Exists(missingDir), Is.False);
+        }
+
+        [Test]
+        public async Task Cli_Verify_ReadOnly_Vs_Recover_On_Truncated_Log()
+        {
+            string logDir = Path.Combine(_dir, "recover-log");
+            using (var log = SecureLog.Open(logDir))
+            {
+                log.Append("entry-0");
+                log.Append("entry-1-longer-payload");
+            }
+
+            // Truncate last entry mid-payload
+            string logDat = Path.Combine(logDir, "log.dat");
+            long truncatedLen = new FileInfo(logDat).Length - 5;
+            using (var fs = new FileStream(logDat, FileMode.Open, FileAccess.ReadWrite))
+                fs.SetLength(truncatedLen);
+
+            // Read-only verify fails and MUST NOT mutate log.dat
+            Assert.That(await Program.Main(["--json", "verify", logDir]), Is.EqualTo(1));
+            Assert.That(new FileInfo(logDat).Length, Is.EqualTo(truncatedLen));
+
+            // verify --recover truncates uncommitted entry and verifies cleanly
+            string jsonOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "verify", logDir, "--recover"]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using var doc = JsonDocument.Parse(jsonOut);
+            Assert.Multiple(() =>
+            {
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.True);
+                Assert.That(doc.RootElement.GetProperty("EntriesChecked").GetInt64(), Is.EqualTo(1));
+            });
+        }
+
+        [Test]
+        public async Task Cli_Append_And_Idempotent_Replay_With_Json()
+        {
+            string logDir = Path.Combine(_dir, "append-log");
+
+            string out1 = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["append", logDir, "--data", "hello-utf8-äöü", "--producer", "cp-1", "--seq", "42", "--json"]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using (var doc = JsonDocument.Parse(out1))
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(doc.RootElement.GetProperty("Command").GetString(), Is.EqualTo("append"));
+                    Assert.That(doc.RootElement.GetProperty("LeafIndex").GetInt64(), Is.EqualTo(0));
+                    Assert.That(doc.RootElement.GetProperty("LeafPosition").GetInt64(), Is.EqualTo(1));
+                    Assert.That(doc.RootElement.GetProperty("MmrSize").GetInt64(), Is.EqualTo(1));
+                    Assert.That(doc.RootElement.GetProperty("LeafCount").GetInt64(), Is.EqualTo(1));
+                    Assert.That(doc.RootElement.GetProperty("Root").GetString()!.Length, Is.EqualTo(64));
+                });
+            }
+
+            // Replay same producer + seq -> LeafIndex stays 0, LeafCount stays 1
+            string out2 = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "append", logDir, "--data", "retry", "--producer", "cp-1", "--seq", "42"]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using (var doc = JsonDocument.Parse(out2))
+            {
+                Assert.That(doc.RootElement.GetProperty("LeafIndex").GetInt64(), Is.EqualTo(0));
+                Assert.That(doc.RootElement.GetProperty("LeafCount").GetInt64(), Is.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public async Task Cli_VerifyChain_Valid_And_Broken_And_Missing()
+        {
+            string rotDir = Path.Combine(_dir, "rot-chain");
+            using (var rlog = RotatingSecureLog.Open(rotDir, new RotationPolicy(MaxEntriesPerSegment: 3)))
+            {
+                for (int i = 0; i < 8; i++)
+                    rlog.Append($"item-{i}");
+            }
+
+            string okJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "verify-chain", rotDir]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using (var doc = JsonDocument.Parse(okJson))
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(doc.RootElement.GetProperty("Command").GetString(), Is.EqualTo("verify-chain"));
+                    Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.True);
+                    Assert.That(doc.RootElement.GetProperty("SegmentCount").GetInt32(), Is.GreaterThanOrEqualTo(3));
+                });
+            }
+
+            // Delete middle segment -> verify-chain must return 1 and Verified=false
+            Directory.Delete(Path.Combine(rotDir, "seg-000001"), recursive: true);
+            string failJson = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["verify-chain", rotDir, "--json"]);
+                Assert.That(rc, Is.EqualTo(1));
+            });
+            using (var doc = JsonDocument.Parse(failJson))
+            {
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+            }
+
+            // Missing directory returns 1
+            Assert.That(await Program.Main(["verify-chain", Path.Combine(_dir, "no-such-chain")]), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task Cli_Global_Json_Flag_Before_Ers_Verify_Works()
+        {
+            // Build a minimal snapshot + mock ERS file; --json before `ers verify` must dispatch properly
+            // (even though mock token fails verification with exit code 1, it must emit valid JSON, not exit code 2!).
+            string snapPath = Path.Combine(_dir, "snap.bin");
+            string erPath   = Path.Combine(_dir, "er.der");
+
+            using (var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256))
+            {
+                var snap = new Snapshot(1, 1, new byte[32]);
+                var signed = await new SnapshotSigner(signer).SignAsync(snap, "ers-cli-test");
+                signed.WriteToFile(snapPath);
+            }
+
+            var fakeEr = new Vanaheimr.Mmr.Signing.Ers.EvidenceRecord(
+                [new Vanaheimr.Mmr.Signing.Ers.ArchiveTimeStampChain([
+                    new Vanaheimr.Mmr.Signing.Ers.ArchiveTimeStamp(new byte[] { 0x04, 0x04, 0xDE, 0xAD, 0xBE, 0xEF })])],
+                [Vanaheimr.Mmr.Signing.Ers.EvidenceRecord.OidForHashAlg(System.Security.Cryptography.HashAlgorithmName.SHA256)]);
+            fakeEr.WriteToFile(erPath);
+
+            string jsonOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "ers", "verify", erPath, "--data", snapPath]);
+                Assert.That(rc, Is.EqualTo(1), "Should reach ers verify and return 1 (invalid mock TST), not 2 (unknown subcommand)");
+            });
+            using var doc = JsonDocument.Parse(jsonOut);
+            Assert.Multiple(() =>
+            {
+                Assert.That(doc.RootElement.GetProperty("Command").GetString(), Is.EqualTo("ers verify"));
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.False);
+            });
+        }
+
+        [Test]
+        public async Task Cli_CheckVectors_Verifies_Synthetic_And_Hybrid_Vectors()
+        {
+            using var hybSigner = HybridLocalSigner.Generate(SignatureAlgorithm.HybridEd25519MlDsa44, PqcBackend.BouncyCastle);
+            byte[] msg = "hybrid-vector-msg"u8.ToArray();
+            byte[] pre = HybridLocalSigner.BuildPreImage(hybSigner.AlgorithmOid, msg);
+            byte[] sig = hybSigner.Sign(msg);
+
+            var hasher = new Sha256MmrHasher();
+            var vectorDoc = new
+            {
+                positionMath = new
+                {
+                    heights = new[] { new { position = 1, height = 0 }, new { position = 3, height = 1 } },
+                    leafCountToSize = new[] { new { leafCount = 3, mmrSize = 4, peaks = new[] { 3, 4 } } },
+                    validSizes = new[] { new { size = 4, isValid = true, largestValidAtOrBelow = 4 }, new { size = 5, isValid = false, largestValidAtOrBelow = 4 } },
+                },
+                hashVectors = new
+                {
+                    leafPos1Hello = Convert.ToHexString(hasher.HashLeaf(1, "hello"u8)),
+                    rootEmpty     = Convert.ToHexString(hasher.HashRoot(0, ReadOnlySpan<byte>.Empty)),
+                },
+                hybridVector = new
+                {
+                    algorithm     = "hybrid-ed25519-ml-dsa-44",
+                    oid           = hybSigner.AlgorithmOid,
+                    message       = "hybrid-vector-msg",
+                    preImageHex   = Convert.ToHexString(pre),
+                    publicKeyPem  = hybSigner.ExportPublicKeyPem(),
+                    privateKeyPem = hybSigner.ExportPrivateKeyPem(),
+                    signatureHex  = Convert.ToHexString(sig),
+                },
+            };
+
+            string vecPath = Path.Combine(_dir, "vectors.json");
+            File.WriteAllText(vecPath, JsonSerializer.Serialize(vectorDoc));
+
+            string jsonOut = await CaptureStdoutAsync(async () =>
+            {
+                int rc = await Program.Main(["--json", "check-vectors", vecPath]);
+                Assert.That(rc, Is.EqualTo(0));
+            });
+            using var doc = JsonDocument.Parse(jsonOut);
+            Assert.Multiple(() =>
+            {
+                Assert.That(doc.RootElement.GetProperty("Command").GetString(), Is.EqualTo("check-vectors"));
+                Assert.That(doc.RootElement.GetProperty("Verified").GetBoolean(), Is.True);
+                Assert.That(doc.RootElement.GetProperty("ChecksRun").GetInt32(), Is.GreaterThanOrEqualTo(10));
+                Assert.That(doc.RootElement.GetProperty("Failures").GetArrayLength(), Is.EqualTo(0));
+            });
         }
 
         private static async Task<string> CaptureStdoutAsync(Func<Task> action)

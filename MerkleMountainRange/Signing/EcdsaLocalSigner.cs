@@ -19,7 +19,7 @@ namespace Vanaheimr.Mmr.Signing
         {
             ArgumentNullException.ThrowIfNull(key);
             _key     = key;
-            _hashAlg = hashAlgorithm ?? HashAlgorithmName.SHA256;
+            _hashAlg = hashAlgorithm ?? DefaultHashForKey(key);
             _certDer = certDer;
 
             AlgorithmOid = _hashAlg.Name switch
@@ -30,6 +30,11 @@ namespace Vanaheimr.Mmr.Signing
                 _        => throw new ArgumentException($"Unsupported hash {_hashAlg}."),
             };
         }
+
+        internal static HashAlgorithmName DefaultHashForKey(ECDsa key) =>
+            key.KeySize <= 256 ? HashAlgorithmName.SHA256
+            : key.KeySize <= 384 ? HashAlgorithmName.SHA384
+            : HashAlgorithmName.SHA512;
 
         public string  AlgorithmOid    { get; }
         public byte[]? CertificateDer  => _certDer;
@@ -49,17 +54,45 @@ namespace Vanaheimr.Mmr.Signing
             HashAlgorithmName? hashAlgorithm = null,
             string?            certPemPath   = null)
         {
+            string pem = File.ReadAllText(pemPath);
+            byte[]? certDer = null;
+            if (certPemPath is not null)
+            {
+                using var cert = X509Certificate2.CreateFromPem(File.ReadAllText(certPemPath));
+                certDer = cert.Export(X509ContentType.Cert);
+            }
+            return FromPem(pem, hashAlgorithm, certDer);
+        }
+
+        internal static EcdsaLocalSigner FromPem(
+            string             pem,
+            HashAlgorithmName? hashAlgorithm = null,
+            byte[]?            certDer       = null)
+        {
             var ec = ECDsa.Create();
             try
             {
-                ec.ImportFromPem(File.ReadAllText(pemPath));
+                ec.ImportFromPem(pem);
+                return new EcdsaLocalSigner(ec, hashAlgorithm, certDer);
+            }
+            catch
+            {
+                ec.Dispose();
+                throw;
+            }
+        }
 
-                byte[]? certDer = null;
-                if (certPemPath is not null)
-                {
-                    using var cert = X509Certificate2.CreateFromPem(File.ReadAllText(certPemPath));
-                    certDer = cert.Export(X509ContentType.Cert);
-                }
+        public static EcdsaLocalSigner FromPkcs8Der(
+            ReadOnlySpan<byte> pkcs8Der,
+            HashAlgorithmName? hashAlgorithm = null,
+            byte[]?            certDer       = null)
+        {
+            var ec = ECDsa.Create();
+            try
+            {
+                ec.ImportPkcs8PrivateKey(pkcs8Der, out int bytesRead);
+                if (bytesRead != pkcs8Der.Length)
+                    throw new InvalidDataException("Unexpected trailing bytes in ECDSA PKCS#8 private key.");
                 return new EcdsaLocalSigner(ec, hashAlgorithm, certDer);
             }
             catch
@@ -91,8 +124,10 @@ namespace Vanaheimr.Mmr.Signing
             }
         }
 
-        public string ExportPrivateKeyPem() => _key.ExportPkcs8PrivateKeyPem();
-        public string ExportPublicKeyPem()  => _key.ExportSubjectPublicKeyInfoPem();
+        public byte[] ExportPkcs8PrivateKey()    => _key.ExportPkcs8PrivateKey();
+        public byte[] ExportSubjectPublicKeyInfo() => _key.ExportSubjectPublicKeyInfo();
+        public string ExportPrivateKeyPem()      => _key.ExportPkcs8PrivateKeyPem();
+        public string ExportPublicKeyPem()       => _key.ExportSubjectPublicKeyInfoPem();
     }
 
 }

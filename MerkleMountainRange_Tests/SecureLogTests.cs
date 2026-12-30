@@ -76,11 +76,116 @@ namespace Vanaheimr.Mmr.Tests
                 fs.Write(new byte[] { 0x7F, 0xFF, 0xFF, 0xFF });
             }
 
-            using (var log = SecureLog.Open(_dir))
+            // Read-only mode preserves tampered frame so verification detects it without mutating disk
+            using (var log = SecureLog.OpenReadOnly(_dir))
             {
                 Assert.Throws<InvalidDataException>(() => _ = log.Read(0));
                 Assert.That(log.VerifyEntry(0), Is.False);
             }
+        }
+
+        [Test]
+        public void OpenReadOnly_Throws_On_Missing_Dir_And_Does_Not_Create_Or_Mutate()
+        {
+            string missingDir = Path.Combine(_dir, "never-created");
+            Assert.Throws<DirectoryNotFoundException>(() => SecureLog.OpenReadOnly(missingDir));
+            Assert.That(Directory.Exists(missingDir), Is.False, "OpenReadOnly must never create missing directories");
+
+            string missingMmr = Path.Combine(_dir, "missing-mmr.dat");
+            Assert.Throws<FileNotFoundException>(() => FileMmrStore.OpenReadOnly(missingMmr, 32));
+            Assert.That(File.Exists(missingMmr), Is.False, "FileMmrStore.OpenReadOnly must never create files");
+
+            using (var rw = SecureLog.Open(_dir))
+                rw.Append("read-only-check");
+
+            using (var ro = SecureLog.OpenReadOnly(_dir))
+            {
+                Assert.That(ro.IsReadOnly, Is.True);
+                Assert.That(ro.EntryCount, Is.EqualTo(1));
+                Assert.That(ro.VerifyEntry(0), Is.True);
+                Assert.Throws<InvalidOperationException>(() => ro.Append("forbidden"));
+                Assert.Throws<InvalidOperationException>(() => ro.Flush());
+            }
+        }
+
+        [Test]
+        public void PowerLoss_Recovery_Rolls_Back_MidPayload_Truncated_Frame()
+        {
+            byte[] rootAt2;
+            using (var log = SecureLog.Open(_dir))
+            {
+                log.Append("entry-0", new AppendOptions("cp1", 0));
+                log.Append("entry-1", new AppendOptions("cp1", 1));
+                rootAt2 = log.ComputeRoot();
+
+                log.Append("entry-2-with-a-longer-payload-for-truncation", new AppendOptions("cp1", 2));
+            }
+
+            // Simulate power loss mid-payload write of entry 2 (header present, payload truncated by 10 bytes)
+            string logPath = Path.Combine(_dir, "log.dat");
+            long fullLen = new FileInfo(logPath).Length;
+            using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.ReadWrite))
+                fs.SetLength(fullLen - 10);
+
+            // Read-only detects the corruption without truncating disk
+            using (var ro = SecureLog.OpenReadOnly(_dir))
+            {
+                Assert.That(ro.EntryCount, Is.EqualTo(3));
+                Assert.That(ro.VerifyEntry(2), Is.False);
+            }
+            Assert.That(new FileInfo(logPath).Length, Is.EqualTo(fullLen - 10));
+
+            // Read-write recovery rolls back entry 2 across all 3 files + producers.idx
+            using (var recovered = SecureLog.Open(_dir))
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(recovered.EntryCount, Is.EqualTo(2));
+                    Assert.That(recovered.ComputeRoot(), Is.EqualTo(rootAt2));
+                    Assert.That(recovered.VerifyInternalConsistency(), Is.True);
+                    Assert.That(recovered.VerifyEntry(0), Is.True);
+                    Assert.That(recovered.VerifyEntry(1), Is.True);
+                });
+
+                // Pruned producer sequence (cp1, 2) must be accepted fresh
+                var retry = recovered.Append("entry-2-retried", new AppendOptions("cp1", 2));
+                Assert.That(retry.LeafIndex, Is.EqualTo(2));
+            }
+        }
+
+        [Test]
+        public void Partial_Preamble_In_LogDat_Is_Handled_Safely()
+        {
+            using (var log = SecureLog.Open(_dir)) { }
+
+            // Truncate log.dat to 10 bytes ("VHRLOG01\0\0") — partial 8..15B preamble
+            string logPath = Path.Combine(_dir, "log.dat");
+            using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.ReadWrite))
+                fs.SetLength(10);
+
+            Assert.Throws<InvalidDataException>(() => SecureLog.OpenReadOnly(_dir));
+
+            using (var recovered = SecureLog.Open(_dir))
+            {
+                Assert.That(recovered.LogFileLength, Is.EqualTo(16));
+                recovered.Append("after-partial-preamble");
+                Assert.That(recovered.EntryCount, Is.EqualTo(1));
+                Assert.That(recovered.VerifyEntry(0), Is.True);
+            }
+        }
+
+        [Test]
+        public void Disposed_SecureLog_Throws_ObjectDisposedException()
+        {
+            var log = SecureLog.Open(_dir);
+            log.Append("before-dispose");
+            log.Dispose();
+            log.Dispose(); // idempotent
+
+            Assert.Throws<ObjectDisposedException>(() => log.Append("after"));
+            Assert.Throws<ObjectDisposedException>(() => log.Read(0));
+            Assert.Throws<ObjectDisposedException>(() => log.VerifyEntry(0));
+            Assert.Throws<ObjectDisposedException>(() => log.ComputeRoot());
         }
 
         [Test]
@@ -317,6 +422,11 @@ namespace Vanaheimr.Mmr.Tests
                 lenBeforeCompact = new FileInfo(path).Length;
                 store.Compact();
                 Assert.That(new FileInfo(path).Length, Is.LessThan(lenBeforeCompact));
+                Assert.That(File.Exists(path + ".tmp"), Is.False, "Atomic compact must not leave .tmp file behind");
+                // Subsequent appends after atomic reopen must continue working
+                store.Add("cp1", 10, 10);
+                Assert.That(store.TryGet("cp1", 10, out var i10), Is.True);
+                Assert.That(i10, Is.EqualTo(10));
             }
 
             using (var reopened = ReplayProtectionStore.Open(path, maxEntries: 3))
@@ -324,6 +434,8 @@ namespace Vanaheimr.Mmr.Tests
                 Assert.That(reopened.Count, Is.EqualTo(3));
                 Assert.That(reopened.TryGet("cp1", 8, out var i8), Is.True);
                 Assert.That(i8, Is.EqualTo(8));
+                Assert.That(reopened.TryGet("cp1", 10, out var i10), Is.True);
+                Assert.That(i10, Is.EqualTo(10));
             }
         }
     }

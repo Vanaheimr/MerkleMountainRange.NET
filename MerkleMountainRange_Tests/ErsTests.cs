@@ -277,6 +277,116 @@ namespace Vanaheimr.Mmr.Tests
             Assert.That(decoded.Verify(data, out var details), Is.True, string.Join("; ", details.SelectMany(d => d.Warnings)));
         }
 
+        [Test]
+        public void EvidenceRecord_Decode_Rejects_Trailing_Bytes_And_Mixed_Algorithm_Chain()
+        {
+            var t1 = new ArchiveTimeStamp(new byte[] { 0x04, 0x02, 1, 2 }, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256));
+            var er = new EvidenceRecord(
+                [new ArchiveTimeStampChain([t1])],
+                [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]);
+
+            byte[] derWithTrailing = er.Encode().Concat(new byte[] { 0x05, 0x00 }).ToArray();
+            Assert.Throws<InvalidDataException>(() => EvidenceRecord.Decode(derWithTrailing));
+
+            // Constructor rejects mixed digest algorithms in the same chain
+            var t2Bad = new ArchiveTimeStamp(new byte[] { 0x04, 0x02, 3, 4 }, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA512));
+            Assert.Throws<ArgumentException>(() => new EvidenceRecord(
+                [new ArchiveTimeStampChain([t1, t2Bad])],
+                [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]));
+
+            // Decode rejects mixed digest algorithms in the same chain
+            var mixedAts1 = new DerSequence(
+                new DerTaggedObject(false, 0, new AlgorithmIdentifier(EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256))),
+                new DerOctetString(new byte[] { 1, 2 }));
+            var mixedAts2 = new DerSequence(
+                new DerTaggedObject(false, 0, new AlgorithmIdentifier(EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA512))),
+                new DerOctetString(new byte[] { 3, 4 }));
+            var mixedErAsn = new DerSequence(
+                DerInteger.ValueOf(1),
+                new DerSequence(new AlgorithmIdentifier(EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256))),
+                new DerSequence((Asn1Encodable)new DerSequence(mixedAts1, mixedAts2)));
+            Assert.Throws<InvalidDataException>(() => EvidenceRecord.Decode(mixedErAsn.GetEncoded()));
+        }
+
+        [Test]
+        public void Rfc4998_SingleElement_PartialHashtree0_Passes_HData_Through_Without_DoubleHashing()
+        {
+            var now = DateTimeOffset.UtcNow;
+            using var tsa = MockTsa.Create("CN=Mock TSA SingleElem", now.AddDays(-10), now.AddDays(30));
+
+            byte[] data  = "single-element-level0"u8.ToArray();
+            byte[] hData = SHA256.HashData(data);
+
+            // Per RFC 4998 §4.2, a 1-element PartialHashtree[0] containing only hData MUST NOT be re-hashed;
+            // the timestamp is directly over hData!
+            byte[] tst = tsa.IssueTokenForHash(hData, HashAlgorithmName.SHA256, now.AddMinutes(-5));
+
+            IReadOnlyList<IReadOnlyList<byte[]>> singleElemTree = [[hData]];
+            var ats = new ArchiveTimeStamp(tst, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256), singleElemTree);
+            var er  = new EvidenceRecord([new ArchiveTimeStampChain([ats])], [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]);
+
+            var rt = EvidenceRecord.Decode(er.Encode());
+            bool ok = rt.Verify(data, out var details);
+            Assert.That(ok, Is.True, string.Join("; ", details.SelectMany(d => d.Warnings)));
+        }
+
+        [Test]
+        public void EvidenceRecord_Decode_Malformed_Der_Fuzzing_Only_Throws_InvalidDataException()
+        {
+            var t1 = new ArchiveTimeStamp(new byte[] { 0x04, 0x04, 0xDE, 0xAD, 0xBE, 0xEF }, EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256));
+            var validDer = new EvidenceRecord(
+                [new ArchiveTimeStampChain([t1])],
+                [EvidenceRecord.OidForHashAlg(HashAlgorithmName.SHA256)]).Encode();
+
+            // 1) All truncated prefixes
+            for (int len = 0; len < validDer.Length; len++)
+            {
+                byte[] slice = validDer[..len];
+                Assert.Throws<InvalidDataException>(() => EvidenceRecord.Decode(slice), $"truncation len={len}");
+            }
+
+            // 2) Deeply nested SEQUENCE (> 64 levels) must throw InvalidDataException, never StackOverflowException
+            byte[] deep = new byte[160];
+            for (int i = 0; i < 80; i++)
+            {
+                deep[i * 2]     = 0x30;
+                deep[i * 2 + 1] = (byte)((79 - i) * 2);
+            }
+            Assert.Throws<InvalidDataException>(() => EvidenceRecord.Decode(deep));
+
+            // 3) Seeded randomized mutations and random garbage
+            var rng = new Random(133742);
+            for (int iter = 0; iter < 500; iter++)
+            {
+                byte[] candidate;
+                if (iter % 2 == 0)
+                {
+                    candidate = (byte[])validDer.Clone();
+                    int flips = rng.Next(1, 5);
+                    for (int f = 0; f < flips; f++)
+                        candidate[rng.Next(candidate.Length)] ^= (byte)rng.Next(1, 256);
+                }
+                else
+                {
+                    candidate = new byte[rng.Next(0, 128)];
+                    rng.NextBytes(candidate);
+                }
+
+                try
+                {
+                    _ = EvidenceRecord.Decode(candidate);
+                }
+                catch (InvalidDataException)
+                {
+                    // Expected for malformed inputs
+                }
+                catch (Exception ex)
+                {
+                    Assert.Fail($"Unexpected exception type {ex.GetType().FullName} on fuzz iter {iter}: {ex.Message}");
+                }
+            }
+        }
+
         // ---- In-process mock RFC 3161 TSA for offline tests ----
 
         private sealed class MockTsa : IDisposable

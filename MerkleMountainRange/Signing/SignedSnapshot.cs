@@ -17,9 +17,43 @@ namespace Vanaheimr.Mmr.Signing
     {
         private static ReadOnlySpan<byte> Magic => "VHRSGN01"u8;
 
+        private readonly byte[]?         _rawRecordBytes;
+        private readonly SnapshotRecord? _rawRecordSource;
+
+        /// <summary>
+        /// Creates a <see cref="SignedSnapshot"/> preserving explicit raw canonical record bytes
+        /// (e.g. legacy <c>VHRSNAP1</c> bytes) so verification checks signatures and RFC 3161 tokens
+        /// over the exact bytes that were originally signed.
+        /// </summary>
+        public SignedSnapshot(
+            SnapshotRecord record,
+            byte[]?        rfc3161Token,
+            string         localSignatureAlgorithmOid,
+            byte[]         localSignature,
+            byte[]?        signerCertificateDer,
+            byte[]?        rawRecordBytes)
+            : this(record, rfc3161Token, localSignatureAlgorithmOid, localSignature, signerCertificateDer)
+        {
+            if (rawRecordBytes is not null)
+            {
+                _rawRecordBytes  = rawRecordBytes;
+                _rawRecordSource = record;
+            }
+        }
+
+        /// <summary>
+        /// Original canonical record bytes (<c>VHRSNAP1</c> or <c>VHRSNAP2</c>) preserved from parsing,
+        /// or <see cref="SnapshotRecord.ToCanonicalBytes"/> when constructed directly or when
+        /// <see cref="Record"/> has been replaced (e.g. via a <c>with</c> expression).
+        /// </summary>
+        public byte[] RawRecordBytes =>
+            _rawRecordBytes is not null && ReferenceEquals(_rawRecordSource, Record)
+                ? _rawRecordBytes
+                : Record.ToCanonicalBytes();
+
         public byte[] Serialize()
         {
-            var record   = Record.ToCanonicalBytes();
+            var record   = RawRecordBytes;
             var algBytes = Encoding.ASCII.GetBytes(LocalSignatureAlgorithmOid);
             var tsa      = Rfc3161Token         ?? Array.Empty<byte>();
             var cert     = SignerCertificateDer ?? Array.Empty<byte>();
@@ -59,11 +93,12 @@ namespace Vanaheimr.Mmr.Signing
                 throw new InvalidDataException("Unexpected trailing bytes in signed snapshot.");
 
             return new SignedSnapshot(
-                Record:                     SnapshotRecord.ParseCanonical(recordBytes),
-                Rfc3161Token:               tsaBytes.Length  == 0 ? null : tsaBytes,
-                LocalSignatureAlgorithmOid: Encoding.ASCII.GetString(algBytes),
-                LocalSignature:             sigBytes,
-                SignerCertificateDer:       certBytes.Length == 0 ? null : certBytes);
+                record:                     SnapshotRecord.ParseCanonical(recordBytes),
+                rfc3161Token:               tsaBytes.Length  == 0 ? null : tsaBytes,
+                localSignatureAlgorithmOid: Encoding.ASCII.GetString(algBytes),
+                localSignature:             sigBytes,
+                signerCertificateDer:       certBytes.Length == 0 ? null : certBytes,
+                rawRecordBytes:             recordBytes);
         }
 
         public static SignedSnapshot ReadFromFile(string path) => Parse(File.ReadAllBytes(path));

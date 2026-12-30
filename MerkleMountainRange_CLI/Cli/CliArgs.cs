@@ -10,6 +10,7 @@ namespace Vanaheimr.Mmr.Cli
             "--verbose",
             "--check-revocation",
             "--standard-attrs",
+            "--recover",
             "--help",
             "-h",
         };
@@ -42,9 +43,6 @@ namespace Vanaheimr.Mmr.Cli
             }
             return null;
         }
-
-        public static byte[] ParseHex(string hex)
-            => Convert.FromHexString(hex.StartsWith("0x") ? hex[2..] : hex);
     }
 
 }

@@ -12,7 +12,7 @@ namespace Vanaheimr.Mmr.Signing
         {
             ArgumentNullException.ThrowIfNull(publicKey);
             _publicKey = publicKey;
-            _hashAlg   = hashAlgorithm ?? HashAlgorithmName.SHA256;
+            _hashAlg   = hashAlgorithm ?? EcdsaLocalSigner.DefaultHashForKey(publicKey);
 
             AlgorithmOid = _hashAlg.Name switch
             {
@@ -29,10 +29,38 @@ namespace Vanaheimr.Mmr.Signing
             => _publicKey.VerifyData(data, signature, _hashAlg, DSASignatureFormat.Rfc3279DerSequence);
 
         public static EcdsaLocalVerifier LoadFromPem(string pemPath, HashAlgorithmName? hashAlgorithm = null)
+            => FromPem(File.ReadAllText(pemPath), hashAlgorithm);
+
+        internal static EcdsaLocalVerifier FromPem(string pem, HashAlgorithmName? hashAlgorithm = null)
         {
             var ec = ECDsa.Create();
-            ec.ImportFromPem(File.ReadAllText(pemPath));
-            return new EcdsaLocalVerifier(ec, hashAlgorithm);
+            try
+            {
+                ec.ImportFromPem(pem);
+                return new EcdsaLocalVerifier(ec, hashAlgorithm);
+            }
+            catch
+            {
+                ec.Dispose();
+                throw;
+            }
+        }
+
+        public static EcdsaLocalVerifier FromSpkiDer(ReadOnlySpan<byte> spkiDer, HashAlgorithmName? hashAlgorithm = null)
+        {
+            var ec = ECDsa.Create();
+            try
+            {
+                ec.ImportSubjectPublicKeyInfo(spkiDer, out int bytesRead);
+                if (bytesRead != spkiDer.Length)
+                    throw new InvalidDataException("Unexpected trailing bytes in ECDSA SPKI public key.");
+                return new EcdsaLocalVerifier(ec, hashAlgorithm);
+            }
+            catch
+            {
+                ec.Dispose();
+                throw;
+            }
         }
 
         public void Dispose() => _publicKey.Dispose();

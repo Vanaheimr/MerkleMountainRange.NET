@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using Org.BouncyCastle.Asn1;
@@ -34,8 +35,19 @@ namespace Vanaheimr.Mmr.Signing.Ers
                     "chains.Count must match digestAlgorithmOids.Count (one OID per chain).");
 
             for (int i = 0; i < chains.Count; i++)
+            {
                 if (chains[i].ArchiveTimeStamps.Count == 0)
                     throw new ArgumentException($"Evidence record chain {i} must contain at least one ATS.");
+
+                var chainOid = digestAlgorithmOids[i];
+                for (int j = 0; j < chains[i].ArchiveTimeStamps.Count; j++)
+                {
+                    var atsOid = chains[i].ArchiveTimeStamps[j].DigestAlgorithmOid;
+                    if (atsOid is not null && !atsOid.Equals(chainOid))
+                        throw new ArgumentException(
+                            $"ATS [{i}][{j}] digest algorithm {atsOid.Id} does not match chain digest algorithm {chainOid.Id}.");
+                }
+            }
 
             _chains          = chains.ToList();
             _chainDigestOids = digestAlgorithmOids.ToList();
@@ -221,9 +233,14 @@ namespace Vanaheimr.Mmr.Signing.Ers
                 {
                     var ats         = chain.ArchiveTimeStamps[j];
                     var atsWarnings = new List<string>();
-                    var atsHashAlg  = ats.DigestAlgorithmOid is not null
-                        ? HashAlgForOid(ats.DigestAlgorithmOid)
-                        : hashAlg;
+                    if (ats.DigestAlgorithmOid is not null && !ats.DigestAlgorithmOid.Equals(_chainDigestOids[i]))
+                    {
+                        atsWarnings.Add(
+                            $"ATS digest algorithm {ats.DigestAlgorithmOid.Id} differs from chain digest algorithm {_chainDigestOids[i].Id}.");
+                        details.Add(new VerificationDetail(i, j, default, false, atsWarnings));
+                        return false;
+                    }
+                    var atsHashAlg = hashAlg;
 
                     byte[] expectedRootHash;
                     bool   treeValid = true;
@@ -291,11 +308,20 @@ namespace Vanaheimr.Mmr.Signing.Ers
                             ok = false;
                         }
 
-                        if (ok && prevSignerNotAfter is { } prevExpiry && ts > prevExpiry)
+                        if (ok && prevTimestamp is not null)
                         {
-                            atsWarnings.Add(
-                                $"Renewal timestamp {ts:O} is after expiration of previous TSA certificate ({prevExpiry:O}).");
-                            ok = false;
+                            if (prevSignerNotAfter is not { } prevExpiry)
+                            {
+                                atsWarnings.Add(
+                                    "Cannot verify renewal-before-expiry: previous TSA signer certificate expiry is unavailable.");
+                                ok = false;
+                            }
+                            else if (ts > prevExpiry)
+                            {
+                                atsWarnings.Add(
+                                    $"Renewal timestamp {ts:O} is after expiration of previous TSA certificate ({prevExpiry:O}).");
+                                ok = false;
+                            }
                         }
 
                         details.Add(new VerificationDetail(i, j, ts, ok, atsWarnings));
@@ -347,6 +373,11 @@ namespace Vanaheimr.Mmr.Signing.Ers
                         rootHash = Array.Empty<byte>();
                         return false;
                     }
+                    // RFC 4998 §4.2: if the first partial hash tree has only 1 element (hData),
+                    // pass it through directly without double-hashing.
+                    if (partial.Count == 1)
+                        continue;
+
                     var sorted = SortHashesAscending(partial);
                     current = HashConcatenated(sorted, hashAlg);
                 }
@@ -455,7 +486,6 @@ namespace Vanaheimr.Mmr.Signing.Ers
             for (int i = 0; i < chainCount; i++)
             {
                 var chain  = chains[i];
-                var defOid = chainDigestOids[i];
                 var chainV = new Asn1EncodableVector();
 
                 foreach (var ats in chain.ArchiveTimeStamps)
@@ -490,124 +520,237 @@ namespace Vanaheimr.Mmr.Signing.Ers
             return new DerSequence(seqV);
         }
 
+        private const int MaxAsn1Depth            = 64;
+        private const int MaxHashtreeDepth        = 64;
+        private const int MaxPartialHashtreeWidth = 4096;
+        private const int MaxHashElementBytes     = 256;
+
         public static EvidenceRecord Decode(byte[] der)
         {
             ArgumentNullException.ThrowIfNull(der);
-            var seq = Asn1Sequence.GetInstance(Asn1Object.FromByteArray(der));
-            if (seq.Count < 3)
-                throw new InvalidDataException("EvidenceRecord SEQUENCE too short.");
+            if (der.Length == 0)
+                throw new InvalidDataException("EvidenceRecord DER input is empty.");
 
-            int version = ((DerInteger)seq[0]).IntValueExact;
-            if (version != 1)
-                throw new InvalidDataException($"Unsupported EvidenceRecord version {version}.");
+            // Validate DER framing, no trailing bytes, and bounded ASN.1 nesting depth up front.
+            ValidateDerFramingAndDepth(der, MaxAsn1Depth);
 
-            var algsAsn      = Asn1Sequence.GetInstance(seq[1]);
-            var topLevelOids = new List<DerObjectIdentifier>(algsAsn.Count);
-            foreach (Asn1Encodable item in algsAsn)
+            try
             {
-                var algId = AlgorithmIdentifier.GetInstance(item);
-                topLevelOids.Add(algId.Algorithm);
-            }
+                using var asnIn = new Asn1InputStream(der);
+                var topObj = asnIn.ReadObject()
+                    ?? throw new InvalidDataException("Empty ASN.1 input.");
+                if (asnIn.Position != der.Length)
+                    throw new InvalidDataException(
+                        $"Unexpected trailing bytes ({der.Length - asnIn.Position}) after EvidenceRecord SEQUENCE.");
 
-            // Final untagged element is archiveTimeStampSequence; skip optional [0]/[1] tags
-            Asn1Sequence? atsSeqAsn = null;
-            for (int idx = 2; idx < seq.Count; idx++)
-            {
-                if (seq[idx] is Asn1TaggedObject) continue;
-                atsSeqAsn = Asn1Sequence.GetInstance(seq[idx]);
-                break;
-            }
-            if (atsSeqAsn is null)
-                throw new InvalidDataException("Missing archiveTimeStampSequence.");
-            if (atsSeqAsn.Count == 0)
-                throw new InvalidDataException("archiveTimeStampSequence must not be empty.");
+                var seq = Asn1Sequence.GetInstance(topObj);
+                if (seq.Count < 3)
+                    throw new InvalidDataException("EvidenceRecord SEQUENCE too short.");
 
-            var chains          = new List<ArchiveTimeStampChain>(atsSeqAsn.Count);
-            var chainDigestOids = new List<DerObjectIdentifier>(atsSeqAsn.Count);
+                int version = DerInteger.GetInstance(seq[0]).IntValueExact;
+                if (version != 1)
+                    throw new InvalidDataException($"Unsupported EvidenceRecord version {version}.");
 
-            for (int cIdx = 0; cIdx < atsSeqAsn.Count; cIdx++)
-            {
-                var chainSeq = Asn1Sequence.GetInstance(atsSeqAsn[cIdx]);
-                if (chainSeq.Count == 0)
-                    throw new InvalidDataException("ArchiveTimeStampChain must not be empty.");
-
-                var atsList = new List<ArchiveTimeStamp>(chainSeq.Count);
-                DerObjectIdentifier? chainOid = null;
-
-                foreach (Asn1Encodable atsAsn in chainSeq)
+                var algsAsn      = Asn1Sequence.GetInstance(seq[1]);
+                var topLevelOids = new List<DerObjectIdentifier>(algsAsn.Count);
+                foreach (Asn1Encodable item in algsAsn)
                 {
-                    var atsSeq = Asn1Sequence.GetInstance(atsAsn);
-                    DerObjectIdentifier?                  atsDigestOid = null;
-                    IReadOnlyList<IReadOnlyList<byte[]>>? reducedTree  = null;
-                    byte[]?                               tstDer       = null;
+                    var algId = AlgorithmIdentifier.GetInstance(item);
+                    topLevelOids.Add(algId.Algorithm);
+                }
 
-                    foreach (Asn1Encodable item in atsSeq)
+                // Final untagged element is archiveTimeStampSequence; skip optional [0]/[1] tags
+                Asn1Sequence? atsSeqAsn = null;
+                int atsSeqIdx = -1;
+                for (int idx = 2; idx < seq.Count; idx++)
+                {
+                    if (seq[idx] is Asn1TaggedObject) continue;
+                    atsSeqAsn = Asn1Sequence.GetInstance(seq[idx]);
+                    atsSeqIdx = idx;
+                    break;
+                }
+                if (atsSeqAsn is null)
+                    throw new InvalidDataException("Missing archiveTimeStampSequence.");
+                if (atsSeqIdx != seq.Count - 1)
+                    throw new InvalidDataException("Unexpected trailing elements after archiveTimeStampSequence.");
+                if (atsSeqAsn.Count == 0)
+                    throw new InvalidDataException("archiveTimeStampSequence must not be empty.");
+
+                var chains          = new List<ArchiveTimeStampChain>(atsSeqAsn.Count);
+                var chainDigestOids = new List<DerObjectIdentifier>(atsSeqAsn.Count);
+
+                for (int cIdx = 0; cIdx < atsSeqAsn.Count; cIdx++)
+                {
+                    var chainSeq = Asn1Sequence.GetInstance(atsSeqAsn[cIdx]);
+                    if (chainSeq.Count == 0)
+                        throw new InvalidDataException("ArchiveTimeStampChain must not be empty.");
+
+                    var atsList = new List<ArchiveTimeStamp>(chainSeq.Count);
+                    DerObjectIdentifier? chainOid = null;
+
+                    foreach (Asn1Encodable atsAsn in chainSeq)
                     {
-                        if (item is Asn1TaggedObject tagged)
+                        var atsSeq = Asn1Sequence.GetInstance(atsAsn);
+                        DerObjectIdentifier?                  atsDigestOid = null;
+                        IReadOnlyList<IReadOnlyList<byte[]>>? reducedTree  = null;
+                        byte[]?                               tstDer       = null;
+
+                        foreach (Asn1Encodable item in atsSeq)
                         {
-                            switch (tagged.TagNo)
+                            if (item is Asn1TaggedObject tagged)
                             {
-                                case 0: // [0] IMPLICIT AlgorithmIdentifier
-                                    atsDigestOid = AlgorithmIdentifier.GetInstance(tagged, false).Algorithm;
-                                    break;
-                                case 1: // [1] IMPLICIT Attributes (ignored)
-                                    break;
-                                case 2: // [2] IMPLICIT SEQUENCE OF PartialHashtree
-                                    reducedTree = DecodeReducedHashtree(Asn1Sequence.GetInstance(tagged, false));
-                                    break;
+                                switch (tagged.TagNo)
+                                {
+                                    case 0: // [0] IMPLICIT AlgorithmIdentifier
+                                        atsDigestOid = AlgorithmIdentifier.GetInstance(tagged, false).Algorithm;
+                                        break;
+                                    case 1: // [1] IMPLICIT Attributes (ignored)
+                                        break;
+                                    case 2: // [2] IMPLICIT SEQUENCE OF PartialHashtree
+                                        reducedTree = DecodeReducedHashtree(Asn1Sequence.GetInstance(tagged, false));
+                                        break;
+                                }
+                                continue;
                             }
-                            continue;
+
+                            tstDer = item.ToAsn1Object().GetEncoded();
+                            break;
                         }
 
-                        tstDer = item.ToAsn1Object().GetEncoded();
-                        break;
+                        if (tstDer is null)
+                            throw new InvalidDataException("ATS without timestamp ContentInfo.");
+
+                        // If [0] digestAlgorithm is absent, derive per RFC 4998 §4.1 from TSTInfo
+                        // while keeping atsDigestOid unchanged on the ATS for lossless re-encoding.
+                        var derivedOid = atsDigestOid;
+                        if (Rfc3161TimestampToken.TryDecode(tstDer, out var decodedTst, out _) && decodedTst is not null)
+                        {
+                            if (decodedTst.TokenInfo.HashAlgorithmId.Value is { Length: > 0 } oidStr)
+                            {
+                                var tstHashOid = new DerObjectIdentifier(oidStr);
+                                if (derivedOid is not null && !derivedOid.Equals(tstHashOid))
+                                    throw new InvalidDataException(
+                                        $"ATS [0] digestAlgorithm ({derivedOid.Id}) disagrees with TSTInfo hash OID ({tstHashOid.Id}).");
+                                derivedOid ??= tstHashOid;
+                            }
+                        }
+
+                        if (derivedOid is not null)
+                        {
+                            if (chainOid is null)
+                                chainOid = derivedOid;
+                            else if (!chainOid.Equals(derivedOid))
+                                throw new InvalidDataException(
+                                    $"Inconsistent digest algorithms within ArchiveTimeStampChain {cIdx}: " +
+                                    $"expected {chainOid.Id}, got {derivedOid.Id}.");
+                        }
+
+                        atsList.Add(new ArchiveTimeStamp(tstDer, atsDigestOid, reducedTree));
                     }
 
-                    if (tstDer is null)
-                        throw new InvalidDataException("ATS without timestamp ContentInfo.");
-
-                    // If [0] digestAlgorithm is absent, derive per RFC 4998 §4.1 from TSTInfo
-                    // while keeping atsDigestOid unchanged on the ATS for lossless re-encoding.
-                    var derivedOid = atsDigestOid;
-                    if (derivedOid is null && Rfc3161TimestampToken.TryDecode(tstDer, out var decodedTst, out _) && decodedTst is not null)
+                    // Fallback to top-level digestAlgorithms (for legacy/mock tokens without [0] and without CMS)
+                    if (chainOid is null)
                     {
-                        if (decodedTst.TokenInfo.HashAlgorithmId.Value is { Length: > 0 } oidStr)
-                            derivedOid = new DerObjectIdentifier(oidStr);
+                        if (cIdx < topLevelOids.Count)
+                            chainOid = topLevelOids[cIdx];
+                        else if (topLevelOids.Count == 1)
+                            chainOid = topLevelOids[0];
+                        else
+                            throw new InvalidDataException($"Cannot determine digestAlgorithm for chain {cIdx}.");
                     }
 
-                    chainOid ??= derivedOid;
-                    atsList.Add(new ArchiveTimeStamp(tstDer, atsDigestOid, reducedTree));
+                    chains.Add(new ArchiveTimeStampChain(atsList));
+                    chainDigestOids.Add(chainOid);
                 }
 
-                // Fallback to top-level digestAlgorithms (for legacy/mock tokens without [0] and without CMS)
-                if (chainOid is null)
-                {
-                    if (cIdx < topLevelOids.Count)
-                        chainOid = topLevelOids[cIdx];
-                    else if (topLevelOids.Count == 1)
-                        chainOid = topLevelOids[0];
-                    else
-                        throw new InvalidDataException($"Cannot determine digestAlgorithm for chain {cIdx}.");
-                }
-
-                chains.Add(new ArchiveTimeStampChain(atsList));
-                chainDigestOids.Add(chainOid);
+                return new EvidenceRecord(chains, chainDigestOids);
             }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException
+                or ArgumentException
+                or InvalidCastException
+                or ArithmeticException
+                or FormatException
+                or IndexOutOfRangeException
+                or NullReferenceException
+                or OverflowException
+                or AsnContentException
+                or NotSupportedException)
+            {
+                throw new InvalidDataException($"Malformed EvidenceRecord DER: {ex.Message}", ex);
+            }
+        }
 
-            return new EvidenceRecord(chains, chainDigestOids);
+        private static void ValidateDerFramingAndDepth(ReadOnlyMemory<byte> der, int maxDepth)
+        {
+            try
+            {
+                var stack = new Stack<(ReadOnlyMemory<byte> Slice, int Depth)>();
+                var span  = der.Span;
+                var tag   = AsnDecoder.ReadEncodedValue(span, AsnEncodingRules.DER, out int contentOffset, out int contentLength, out int bytesConsumed);
+                if (bytesConsumed != der.Length)
+                    throw new InvalidDataException(
+                        $"Unexpected trailing bytes ({der.Length - bytesConsumed}) after top-level DER object.");
+                if (tag != Asn1Tag.Sequence)
+                    throw new InvalidDataException("EvidenceRecord must start with a DER SEQUENCE.");
+
+                stack.Push((der.Slice(contentOffset, contentLength), 1));
+
+                while (stack.Count > 0)
+                {
+                    var (slice, depth) = stack.Pop();
+                    if (depth > maxDepth)
+                        throw new InvalidDataException($"ASN.1 nesting depth exceeds maximum allowed ({maxDepth}).");
+
+                    var cur = slice;
+                    while (!cur.IsEmpty)
+                    {
+                        var childTag = AsnDecoder.ReadEncodedValue(
+                            cur.Span, AsnEncodingRules.DER,
+                            out int childContentOffset, out int childContentLength, out int childConsumed);
+
+                        if (childTag.IsConstructed)
+                        {
+                            if (depth + 1 > maxDepth)
+                                throw new InvalidDataException($"ASN.1 nesting depth exceeds maximum allowed ({maxDepth}).");
+                            stack.Push((cur.Slice(childContentOffset, childContentLength), depth + 1));
+                        }
+
+                        cur = cur.Slice(childConsumed);
+                    }
+                }
+            }
+            catch (AsnContentException ex)
+            {
+                throw new InvalidDataException($"Malformed DER encoding: {ex.Message}", ex);
+            }
         }
 
         private static IReadOnlyList<IReadOnlyList<byte[]>> DecodeReducedHashtree(Asn1Sequence treeSeq)
         {
+            if (treeSeq.Count > MaxHashtreeDepth)
+                throw new InvalidDataException(
+                    $"reducedHashtree depth {treeSeq.Count} exceeds maximum allowed ({MaxHashtreeDepth}).");
+
             var levels = new List<IReadOnlyList<byte[]>>(treeSeq.Count);
             foreach (Asn1Encodable levelAsn in treeSeq)
             {
                 var partialSeq = Asn1Sequence.GetInstance(levelAsn);
-                var hashes     = new List<byte[]>(partialSeq.Count);
+                if (partialSeq.Count > MaxPartialHashtreeWidth)
+                    throw new InvalidDataException(
+                        $"PartialHashtree width {partialSeq.Count} exceeds maximum allowed ({MaxPartialHashtreeWidth}).");
+
+                var hashes = new List<byte[]>(partialSeq.Count);
                 foreach (Asn1Encodable hashAsn in partialSeq)
                 {
-                    var octets = Asn1OctetString.GetInstance(hashAsn);
-                    hashes.Add(octets.GetOctets());
+                    var octets = Asn1OctetString.GetInstance(hashAsn).GetOctets();
+                    if (octets.Length > MaxHashElementBytes)
+                        throw new InvalidDataException(
+                            $"PartialHashtree hash length {octets.Length} exceeds maximum allowed ({MaxHashElementBytes}).");
+                    hashes.Add(octets);
                 }
                 levels.Add(hashes);
             }

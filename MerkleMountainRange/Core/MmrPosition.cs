@@ -20,18 +20,20 @@ namespace Vanaheimr.Mmr
 
             // While position is not all-ones (i.e. not the peak of a perfect subtree),
             // subtract the largest (2^k - 1) below its MSB to move left to the corresponding subtree.
-            long p = position;
+            ulong p = (ulong)position;
             while (!IsAllOnes(p))
             {
-                int bits  = BitLength(p);
-                long jump = (1L << (bits - 1)) - 1;
+                int   bits = 64 - BitOperations.LeadingZeroCount(p);
+                ulong jump = (1UL << (bits - 1)) - 1UL;
                 p -= jump;
             }
-            return BitLength(p) - 1;
+            return (64 - BitOperations.LeadingZeroCount(p)) - 1;
         }
 
         /// <summary>True when n has the form 2^k - 1.</summary>
-        public static bool IsAllOnes(long n) => n > 0 && ((n + 1) & n) == 0;
+        public static bool IsAllOnes(long n) => n > 0 && IsAllOnes((ulong)n);
+
+        private static bool IsAllOnes(ulong n) => n > 0 && ((n + 1UL) & n) == 0;
 
         /// <summary>Number of significant bits in n (assumes n &gt; 0).</summary>
         public static int BitLength(long n)
@@ -45,14 +47,14 @@ namespace Vanaheimr.Mmr
         {
             if (leafCount < 0) throw new ArgumentOutOfRangeException(nameof(leafCount));
             if (leafCount == 0) return 0;
-            return 2 * leafCount - BitOperations.PopCount((ulong)leafCount);
+            return checked(2 * leafCount - BitOperations.PopCount((ulong)leafCount));
         }
 
         /// <summary>Returns the 1-based position of the leaf with the given 0-based leaf index.</summary>
         public static long LeafIndexToPosition(long leafIndex)
         {
             if (leafIndex < 0) throw new ArgumentOutOfRangeException(nameof(leafIndex));
-            return 2 * leafIndex + 1 - BitOperations.PopCount((ulong)leafIndex);
+            return checked(2 * leafIndex + 1 - BitOperations.PopCount((ulong)leafIndex));
         }
 
         /// <summary>
@@ -61,20 +63,21 @@ namespace Vanaheimr.Mmr
         /// </summary>
         public static List<long> Peaks(long mmrSize)
         {
+            if (mmrSize < 0) throw new ArgumentOutOfRangeException(nameof(mmrSize));
             var peaks = new List<long>();
-            if (mmrSize <= 0) return peaks;
+            if (mmrSize == 0) return peaks;
 
-            long pos       = 0;
-            long remaining = mmrSize;
-            int height     = BitLength(remaining + 1) - 1;
+            ulong pos       = 0;
+            ulong remaining = (ulong)mmrSize;
+            int   height    = (64 - BitOperations.LeadingZeroCount(remaining + 1UL)) - 1;
 
             while (remaining > 0 && height >= 0)
             {
-                long peakSize = (1L << (height + 1)) - 1;
+                ulong peakSize = (1UL << (height + 1)) - 1UL;
                 if (peakSize <= remaining)
                 {
-                    pos += peakSize;
-                    peaks.Add(pos);
+                    pos = checked(pos + peakSize);
+                    peaks.Add(checked((long)pos));
                     remaining -= peakSize;
                 }
                 height--;
@@ -89,24 +92,32 @@ namespace Vanaheimr.Mmr
         /// </summary>
         public static long Sibling(long position, int height, out bool isLeftChild)
         {
+            if (position <= 0) throw new ArgumentOutOfRangeException(nameof(position));
+            if (height < 0 || height >= 62) throw new ArgumentOutOfRangeException(nameof(height));
+
             long offset = (1L << (height + 1)) - 1;
 
             // position is a right child iff height(position+1) > height(position),
             // because in post-order traversal position+1 is the parent node one level higher.
-            if (Height(position + 1) > height)
+            if (Height(checked(position + 1)) > height)
             {
                 isLeftChild = false;
-                return position - offset;
+                return checked(position - offset);
             }
             isLeftChild = true;
-            return position + offset;
+            return checked(position + offset);
         }
 
         /// <summary>Returns the position of the parent node.</summary>
         public static long Parent(long position, int height, bool isLeftChild)
-            => isLeftChild
-                ? position + (1L << (height + 1))
-                : position + 1;
+        {
+            if (position <= 0) throw new ArgumentOutOfRangeException(nameof(position));
+            if (height < 0 || height >= 62) throw new ArgumentOutOfRangeException(nameof(height));
+
+            return isLeftChild
+                ? checked(position + (1L << (height + 1)))
+                : checked(position + 1);
+        }
 
         /// <summary>Computes the leaf count from a valid MMR size.</summary>
         public static long SizeToLeafCount(long mmrSize)
@@ -115,7 +126,7 @@ namespace Vanaheimr.Mmr
             if (mmrSize == 0) return 0;
             long leafCount = 0;
             foreach (var peakPos in Peaks(mmrSize))
-                leafCount += 1L << Height(peakPos);
+                leafCount = checked(leafCount + (1L << Height(peakPos)));
             return leafCount;
         }
 
@@ -135,22 +146,22 @@ namespace Vanaheimr.Mmr
             if (mmrSize < 0) throw new ArgumentOutOfRangeException(nameof(mmrSize));
             if (mmrSize == 0) return 0;
 
-            long validSize = 0;
-            long remaining = mmrSize;
-            int  height    = BitLength(remaining + 1) - 1;
+            ulong validSize = 0;
+            ulong remaining = (ulong)mmrSize;
+            int   height    = (64 - BitOperations.LeadingZeroCount(remaining + 1UL)) - 1;
 
             while (remaining > 0 && height >= 0)
             {
-                long peakSize = (1L << (height + 1)) - 1;
+                ulong peakSize = (1UL << (height + 1)) - 1UL;
                 if (peakSize <= remaining)
                 {
-                    validSize += peakSize;
+                    validSize = checked(validSize + peakSize);
                     remaining -= peakSize;
                 }
                 height--;
             }
 
-            return validSize;
+            return checked((long)validSize);
         }
     }
 

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Vanaheimr.Mmr.Signing;
 
@@ -12,7 +13,7 @@ namespace Vanaheimr.Mmr.Cli
             if (dir is null)
             {
                 Console.Error.WriteLine(
-                    "Usage: mmr verify DIR [--snapshot FILE] [--public-key PEM] [--tsa-trust PEM] [--signer-trust PEM] [--check-revocation] [--json]");
+                    "Usage: mmr verify DIR [--recover] [--snapshot FILE] [--public-key PEM] [--tsa-trust PEM] [--signer-trust PEM] [--check-revocation] [--json]");
                 return 2;
             }
 
@@ -22,10 +23,16 @@ namespace Vanaheimr.Mmr.Cli
             string? signerTrustPath = CliArgs.GetOption(args, "--signer-trust");
             var     pqcBackend      = SignatureAlgorithmInfo.ParsePqcBackend(CliArgs.GetOption(args, "--pqc-backend") ?? "auto");
             bool    checkRev        = CliArgs.HasFlag(args, "--check-revocation");
+            bool    recover         = CliArgs.HasFlag(args, "--recover");
             bool    json            = CliArgs.HasFlag(args, "--json");
 
             var log_ = CliLogger.Get(args, "verify");
-            using var log = SecureLog.Open(dir);
+            if (recover && !Directory.Exists(dir))
+                throw new DirectoryNotFoundException($"SecureLog directory '{dir}' does not exist.");
+
+            using var log = recover
+                ? SecureLog.Open(dir, logger: log_)
+                : SecureLog.OpenReadOnly(dir, logger: log_);
             log_.LogInformation("Verifying {Dir} ({Entries} entries, MMR size {Size})", dir, log.EntryCount, log.MmrSize);
 
             var warnings = new List<string>();
@@ -60,7 +67,7 @@ namespace Vanaheimr.Mmr.Cli
             {
                 var signed     = SignedSnapshot.ReadFromFile(snapshotPath);
                 bool rootMatch = signed.Record.MmrSize == log.MmrSize
-                              && signed.Record.Root.SequenceEqual(localRoot);
+                              && CryptographicOperations.FixedTimeEquals(signed.Record.Root, localRoot);
                 if (!rootMatch) { warnings.Add("snapshot root/size mismatch"); snapOk = false; }
 
                 SnapshotVerifier.VerificationResult? v = null;

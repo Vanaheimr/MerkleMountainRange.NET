@@ -12,16 +12,23 @@ namespace Vanaheimr.Mmr.Signing
     /// </summary>
     public sealed class Rfc3161TimestampClient : IDisposable
     {
+        /// <summary>Maximum allowed RFC 3161 HTTP response size in bytes (4 MiB).</summary>
+        public const int DefaultMaxResponseBytes = 4 * 1024 * 1024;
+
         private readonly Uri        _tsaUri;
         private readonly HttpClient _http;
         private readonly bool       _ownsHttp;
+        private readonly int        _maxResponseBytes;
 
-        public Rfc3161TimestampClient(Uri tsaUri, HttpClient? httpClient = null)
+        public Rfc3161TimestampClient(Uri tsaUri, HttpClient? httpClient = null, int maxResponseBytes = DefaultMaxResponseBytes)
         {
             ArgumentNullException.ThrowIfNull(tsaUri);
-            _tsaUri   = tsaUri;
-            _http     = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            _ownsHttp = httpClient is null;
+            if (maxResponseBytes <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxResponseBytes), "maxResponseBytes must be positive.");
+            _tsaUri           = tsaUri;
+            _http             = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            _ownsHttp         = httpClient is null;
+            _maxResponseBytes = maxResponseBytes;
         }
 
         /// <summary>
@@ -74,14 +81,42 @@ namespace Vanaheimr.Mmr.Signing
             response.EnsureSuccessStatusCode();
 
             var ct = response.Content.Headers.ContentType?.MediaType;
-            if (ct != "application/timestamp-reply")
+            if (!string.Equals(ct, "application/timestamp-reply", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"TSA returned wrong content-type: {ct}");
 
-            byte[] respBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken)
-                                                     .ConfigureAwait(false);
+            if (response.Content.Headers.ContentLength is { } cl && cl > _maxResponseBytes)
+                throw new InvalidDataException(
+                    $"TSA response Content-Length {cl} exceeds maximum allowed {_maxResponseBytes} bytes.");
+
+            byte[] respBytes = await ReadBoundedResponseAsync(response.Content, _maxResponseBytes, cancellationToken)
+                .ConfigureAwait(false);
 
             Rfc3161TimestampToken token = request.ProcessResponse(respBytes, out _);
             return token.AsSignedCms().Encode();
+        }
+
+        private static async Task<byte[]> ReadBoundedResponseAsync(
+            HttpContent       content,
+            int               maxBytes,
+            CancellationToken cancellationToken)
+        {
+            await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            byte[] buffer = new byte[8192];
+            int totalRead = 0;
+
+            while (true)
+            {
+                int n = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (n == 0) break;
+                totalRead += n;
+                if (totalRead > maxBytes)
+                    throw new InvalidDataException(
+                        $"TSA response body exceeds maximum allowed size of {maxBytes} bytes.");
+                ms.Write(buffer, 0, n);
+            }
+
+            return ms.ToArray();
         }
 
         /// <summary>
@@ -220,22 +255,34 @@ namespace Vanaheimr.Mmr.Signing
                     foreach (X509Certificate2 c in extraCandidates)
                         chain.ChainPolicy.ExtraStore.Add(c);
 
-                // Also include all CMS certificates from the token in ExtraStore
+                // Also include all CMS certificates from the token in ExtraStore and dispose them afterwards
+                var cmsCerts = new List<X509Certificate2>();
                 try
                 {
                     var cms = token.AsSignedCms();
                     foreach (X509Certificate2 c in cms.Certificates)
+                    {
+                        cmsCerts.Add(c);
                         chain.ChainPolicy.ExtraStore.Add(c);
+                    }
                 }
                 catch { /* best effort */ }
 
-                if (!chain.Build(signerCertificate))
+                try
                 {
-                    foreach (var status in chain.ChainStatus)
-                        warnings?.Add($"Chain status: {status.Status} — {status.StatusInformation?.Trim()}");
-                    signerCertificate.Dispose();
-                    signerCertificate = null;
-                    return false;
+                    if (!chain.Build(signerCertificate))
+                    {
+                        foreach (var status in chain.ChainStatus)
+                            warnings?.Add($"Chain status: {status.Status} — {status.StatusInformation?.Trim()}");
+                        signerCertificate.Dispose();
+                        signerCertificate = null;
+                        return false;
+                    }
+                }
+                finally
+                {
+                    foreach (var c in cmsCerts)
+                        c.Dispose();
                 }
             }
 

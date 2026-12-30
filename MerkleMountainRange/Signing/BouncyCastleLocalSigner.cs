@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -156,19 +157,32 @@ namespace Vanaheimr.Mmr.Signing
             return gen.GenerateKeyPair();
         }
 
-        // ---------------- PEM I/O ----------------
+        // ---------------- PEM / DER I/O ----------------
+
+        public byte[] ExportPkcs8PrivateKey()
+            => PrivateKeyInfoFactory.CreatePrivateKeyInfo(_keyPair.Private).GetEncoded();
+
+        public byte[] ExportSubjectPublicKeyInfo()
+            => SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(_keyPair.Public).GetEncoded();
 
         public string ExportPrivateKeyPem()
         {
-            byte[] der = PrivateKeyInfoFactory.CreatePrivateKeyInfo(_keyPair.Private).GetEncoded();
-            using var sw = new StringWriter();
-            new PemWriter(sw).WriteObject(new PemObject("PRIVATE KEY", der));
-            return sw.ToString();
+            byte[] der = ExportPkcs8PrivateKey();
+            try
+            {
+                using var sw = new StringWriter();
+                new PemWriter(sw).WriteObject(new PemObject("PRIVATE KEY", der));
+                return sw.ToString();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(der);
+            }
         }
 
         public string ExportPublicKeyPem()
         {
-            byte[] der = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(_keyPair.Public).GetEncoded();
+            byte[] der = ExportSubjectPublicKeyInfo();
             using var sw = new StringWriter();
             new PemWriter(sw).WriteObject(new PemObject("PUBLIC KEY", der));
             return sw.ToString();
@@ -180,12 +194,21 @@ namespace Vanaheimr.Mmr.Signing
         /// </summary>
         public static BouncyCastleLocalSigner LoadFromPem(string privatePemPath, string? publicPemPath = null,
                                                           byte[]? certDer = null)
+            => FromPem(
+                File.ReadAllText(privatePemPath),
+                publicPemPath is null ? null : File.ReadAllText(publicPemPath),
+                certDer);
+
+        internal static BouncyCastleLocalSigner FromPem(
+            string  privatePem,
+            string? publicPem = null,
+            byte[]? certDer   = null)
         {
-            var privateKey = ReadPrivateKeyPem(privatePemPath);
+            var privateKey = ReadPrivateKeyPemString(privatePem);
             var algorithm  = DetectAlgorithm(privateKey);
 
-            AsymmetricKeyParameter publicKey = publicPemPath is not null
-                ? ReadPublicKeyPem(publicPemPath)
+            AsymmetricKeyParameter publicKey = publicPem is not null
+                ? ReadPublicKeyPemString(publicPem)
                 : DerivePublicKey(privateKey)
                   ?? throw new InvalidOperationException(
                       $"Public key cannot be derived from private key for {algorithm}; pass publicPemPath.");
@@ -196,23 +219,60 @@ namespace Vanaheimr.Mmr.Signing
                 certDer);
         }
 
-        private static AsymmetricKeyParameter ReadPrivateKeyPem(string path)
+        public static BouncyCastleLocalSigner FromPkcs8Der(
+            ReadOnlySpan<byte>  pkcs8Der,
+            SignatureAlgorithm? expectedAlgorithm = null,
+            byte[]?             certDer           = null)
         {
-            using var sr = new StreamReader(path);
-            var pemReader = new PemReader(sr);
-            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException($"No PEM in {path}.");
-            if (pemObj.Type != "PRIVATE KEY")
-                throw new InvalidDataException($"Expected PRIVATE KEY in {path}, got {pemObj.Type}.");
-            return PrivateKeyFactory.CreateKey(pemObj.Content);
+            byte[] copy = pkcs8Der.ToArray();
+            AsymmetricKeyParameter privateKey;
+            try
+            {
+                privateKey = PrivateKeyFactory.CreateKey(copy);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(copy);
+            }
+
+            var algorithm = DetectAlgorithm(privateKey);
+            if (expectedAlgorithm is { } expected && algorithm != expected)
+                throw new InvalidDataException($"PKCS#8 key algorithm {algorithm} does not match expected {expected}.");
+
+            AsymmetricKeyParameter publicKey = DerivePublicKey(privateKey)
+                ?? throw new InvalidOperationException(
+                    $"Public key cannot be derived from private key for {algorithm}.");
+
+            return new BouncyCastleLocalSigner(
+                new AsymmetricCipherKeyPair(publicKey, privateKey),
+                algorithm,
+                certDer);
         }
 
-        private static AsymmetricKeyParameter ReadPublicKeyPem(string path)
+        private static AsymmetricKeyParameter ReadPrivateKeyPemString(string pem)
         {
-            using var sr = new StreamReader(path);
+            using var sr = new StringReader(pem);
             var pemReader = new PemReader(sr);
-            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException($"No PEM in {path}.");
+            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException("No PEM object found.");
+            if (pemObj.Type != "PRIVATE KEY")
+                throw new InvalidDataException($"Expected PRIVATE KEY PEM, got {pemObj.Type}.");
+            try
+            {
+                return PrivateKeyFactory.CreateKey(pemObj.Content);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pemObj.Content);
+            }
+        }
+
+        private static AsymmetricKeyParameter ReadPublicKeyPemString(string pem)
+        {
+            using var sr = new StringReader(pem);
+            var pemReader = new PemReader(sr);
+            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException("No PEM object found.");
             if (pemObj.Type != "PUBLIC KEY")
-                throw new InvalidDataException($"Expected PUBLIC KEY in {path}, got {pemObj.Type}.");
+                throw new InvalidDataException($"Expected PUBLIC KEY PEM, got {pemObj.Type}.");
             return PublicKeyFactory.CreateKey(pemObj.Content);
         }
 

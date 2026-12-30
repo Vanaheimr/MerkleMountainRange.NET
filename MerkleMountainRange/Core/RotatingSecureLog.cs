@@ -208,19 +208,26 @@ namespace Vanaheimr.Mmr
             }
         }
 
-        /// <summary>Opens a historical (or active) segment for read/proof queries.</summary>
+        /// <summary>Opens a historical (or active) segment in read-only mode for read/proof queries.</summary>
         public SecureLog OpenSegment(int segmentId)
         {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (segmentId == _currentSegmentId)
+                    _current.Flush();
+            }
+
             string segDir = GetSegmentDirectory(_rootDirectory, segmentId);
             if (!Directory.Exists(segDir))
                 throw new DirectoryNotFoundException($"Segment {segmentId} does not exist in '{_rootDirectory}'.");
 
-            return SecureLog.Open(segDir, _hasher, _timestampSource, _frameFormat, _policy.MaxReplayEntriesPerSegment, _logger);
+            return SecureLog.OpenReadOnly(segDir, _hasher, _frameFormat, _logger);
         }
 
         /// <summary>
         /// Verifies all retained segments on disk (leaf hashes + internal MMR consistency)
-        /// as well as the cryptographic genesis anchor chain between consecutive segments.
+        /// as well as the strictly contiguous cryptographic genesis anchor chain between consecutive segments.
         /// </summary>
         public bool VerifyChain()
         {
@@ -232,53 +239,145 @@ namespace Vanaheimr.Mmr
                 var segIds = DiscoverSegmentIds(_rootDirectory);
                 if (segIds.Count == 0) return true;
 
-                int?      prevSegId   = null;
-                Snapshot? prevSnap    = null;
+                int?      prevSegId = null;
+                Snapshot? prevSnap  = null;
 
                 foreach (int segId in segIds)
                 {
-                    bool isActive = segId == _currentSegmentId;
-                    SecureLog seg = isActive
-                        ? _current
-                        : SecureLog.Open(GetSegmentDirectory(_rootDirectory, segId), _hasher, _timestampSource, _frameFormat, _policy.MaxReplayEntriesPerSegment, _logger);
+                    if (prevSegId is { } expectedPrev && segId != expectedPrev + 1)
+                        return false; // Missing intermediate segment!
 
+                    bool isActive = segId == _currentSegmentId;
+                    SecureLog? seg = null;
                     try
                     {
-                        if (!seg.VerifyInternalConsistency())
+                        seg = isActive
+                            ? _current
+                            : SecureLog.OpenReadOnly(GetSegmentDirectory(_rootDirectory, segId), _hasher, _frameFormat, _logger);
+
+                        if (!VerifySegmentAndLink(seg, segId, prevSegId, prevSnap, out var curSnap))
                             return false;
 
-                        long count = seg.EntryCount;
-                        for (long i = 0; i < count; i++)
-                            if (!seg.VerifyEntry(i))
-                                return false;
-
-                        if (prevSegId is { } pId && prevSnap is { } pSnap && segId == pId + 1)
-                        {
-                            if (count == 0) return false;
-                            var genesis = seg.Read(0);
-                            if (!SegmentGenesisAnchor.TryParse(genesis.Payload, out var anchor) || anchor is null)
-                                return false;
-
-                            if (anchor.PreviousSegmentId != pId
-                                || anchor.PreviousMmrSize != pSnap.MmrSize
-                                || anchor.PreviousLeafCount != pSnap.LeafCount
-                                || !CryptographicOperations.FixedTimeEquals(anchor.PreviousRoot, pSnap.Root))
-                            {
-                                return false;
-                            }
-                        }
-
                         prevSegId = segId;
-                        prevSnap  = seg.CurrentSnapshot();
+                        prevSnap  = curSnap;
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException or EndOfStreamException)
+                    {
+                        return false;
                     }
                     finally
                     {
-                        if (!isActive) seg.Dispose();
+                        if (!isActive) seg?.Dispose();
                     }
                 }
 
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Verifies a rotating log directory on disk in strictly read-only mode without creating
+        /// or mutating any files. Throws <see cref="DirectoryNotFoundException"/> if <paramref name="rootDirectory"/>
+        /// does not exist.
+        /// </summary>
+        public static bool VerifyChainReadOnly(
+            string       rootDirectory,
+            out int      segmentCount,
+            IMmrHasher?  hasher      = null,
+            FrameFormat? frameFormat = null,
+            ILogger?     logger      = null)
+        {
+            ArgumentNullException.ThrowIfNull(rootDirectory);
+            if (!Directory.Exists(rootDirectory))
+                throw new DirectoryNotFoundException($"RotatingSecureLog directory '{rootDirectory}' does not exist.");
+
+            var actualHasher = hasher ?? new Sha256MmrHasher();
+            var segIds       = DiscoverSegmentIds(rootDirectory);
+            segmentCount     = segIds.Count;
+            if (segIds.Count == 0)
+                return true;
+
+            int?      prevSegId = null;
+            Snapshot? prevSnap  = null;
+
+            foreach (int segId in segIds)
+            {
+                if (prevSegId is { } expectedPrev && segId != expectedPrev + 1)
+                    return false; // Missing intermediate segment!
+
+                try
+                {
+                    using var seg = SecureLog.OpenReadOnly(
+                        GetSegmentDirectory(rootDirectory, segId),
+                        actualHasher,
+                        frameFormat,
+                        logger);
+
+                    if (!VerifySegmentAndLink(seg, segId, prevSegId, prevSnap, out var curSnap))
+                        return false;
+
+                    prevSegId = segId;
+                    prevSnap  = curSnap;
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException or EndOfStreamException)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Verifies a rotating log directory on disk in strictly read-only mode without creating
+        /// or mutating any files.
+        /// </summary>
+        public static bool VerifyChainReadOnly(
+            string       rootDirectory,
+            IMmrHasher?  hasher      = null,
+            FrameFormat? frameFormat = null,
+            ILogger?     logger      = null)
+            => VerifyChainReadOnly(rootDirectory, out _, hasher, frameFormat, logger);
+
+        private static bool VerifySegmentAndLink(
+            SecureLog seg,
+            int       segId,
+            int?      prevSegId,
+            Snapshot? prevSnap,
+            out Snapshot currentSnap)
+        {
+            currentSnap = default;
+
+            if (!seg.VerifyInternalConsistency())
+                return false;
+
+            long count = seg.EntryCount;
+            for (long i = 0; i < count; i++)
+                if (!seg.VerifyEntry(i))
+                    return false;
+
+            if (prevSegId is { } pId && prevSnap is { } pSnap)
+            {
+                if (segId != pId + 1)
+                    return false;
+                if (count == 0)
+                    return false;
+
+                var genesis = seg.Read(0);
+                if (!SegmentGenesisAnchor.TryParse(genesis.Payload, out var anchor) || anchor is null)
+                    return false;
+
+                if (anchor.PreviousSegmentId != pId
+                    || anchor.PreviousMmrSize != pSnap.MmrSize
+                    || anchor.PreviousLeafCount != pSnap.LeafCount
+                    || !CryptographicOperations.FixedTimeEquals(anchor.PreviousRoot, pSnap.Root))
+                {
+                    return false;
+                }
+            }
+
+            currentSnap = seg.CurrentSnapshot();
+            return true;
         }
 
         public void Flush()
@@ -292,13 +391,17 @@ namespace Vanaheimr.Mmr
 
         private bool NeedsRotationUnsafe(int incomingPayloadBytes)
         {
-            if (_current.EntryCount == 0)
+            // Segment 0 needs at least 1 entry before rotating; subsequent segments start with
+            // entry 0 = SegmentGenesisAnchor, so require at least 1 user entry (EntryCount > 1)
+            // before rotating to avoid creating empty genesis-only segments on oversized payloads.
+            long minEntriesBeforeRotation = _currentSegmentId > 0 ? 1 : 0;
+            if (_current.EntryCount <= minEntriesBeforeRotation)
                 return false;
 
             if (_current.EntryCount >= _policy.MaxEntriesPerSegment)
                 return true;
 
-            long projected = _current.LogFileLength + _current.FrameFormat.HeaderSize + incomingPayloadBytes;
+            long projected = checked(_current.LogFileLength + _current.FrameFormat.HeaderSize + incomingPayloadBytes);
             return projected > _policy.MaxBytesPerSegment;
         }
 
@@ -312,7 +415,37 @@ namespace Vanaheimr.Mmr
                 "RotatingSecureLog ({Dir}): sealing segment {SegId} (entries={Entries}, mmrSize={Size}).",
                 _rootDirectory, sealedId, sealedSnap.LeafCount, sealedSnap.MmrSize);
 
-            _current.Dispose();
+            // Initialize next segment and durably write genesis anchor BEFORE closing _current,
+            // so on failure _current remains open and usable (SPEC §3.6).
+            int nextId = sealedId + 1;
+            var nextLog = SecureLog.Open(
+                GetSegmentDirectory(_rootDirectory, nextId),
+                _hasher,
+                _timestampSource,
+                _frameFormat,
+                _policy.MaxReplayEntriesPerSegment,
+                _logger);
+
+            try
+            {
+                var anchor = new SegmentGenesisAnchor(
+                    PreviousSegmentId: sealedId,
+                    PreviousMmrSize:   sealedSnap.MmrSize,
+                    PreviousLeafCount: sealedSnap.LeafCount,
+                    PreviousRoot:      sealedSnap.Root);
+                nextLog.Append(anchor.ToBytes());
+            }
+            catch
+            {
+                nextLog.Dispose();
+                throw;
+            }
+
+            var oldCurrent    = _current;
+            _current          = nextLog;
+            _currentSegmentId = nextId;
+
+            oldCurrent.Dispose();
 
             try
             {
@@ -323,28 +456,10 @@ namespace Vanaheimr.Mmr
                 _logger?.LogError(ex, "onSegmentSealed callback failed for segment {SegId}.", sealedId);
                 throw;
             }
-
-            int nextId = sealedId + 1;
-            var nextLog = SecureLog.Open(
-                GetSegmentDirectory(_rootDirectory, nextId),
-                _hasher,
-                _timestampSource,
-                _frameFormat,
-                _policy.MaxReplayEntriesPerSegment,
-                _logger);
-
-            // Write cryptographic genesis anchor as entry 0 of the new segment
-            var anchor = new SegmentGenesisAnchor(
-                PreviousSegmentId: sealedId,
-                PreviousMmrSize:   sealedSnap.MmrSize,
-                PreviousLeafCount: sealedSnap.LeafCount,
-                PreviousRoot:      sealedSnap.Root);
-            nextLog.Append(anchor.ToBytes());
-
-            _current          = nextLog;
-            _currentSegmentId = nextId;
-
-            PruneOldSegmentsUnsafe();
+            finally
+            {
+                PruneOldSegmentsUnsafe();
+            }
         }
 
         private void PruneOldSegmentsUnsafe()

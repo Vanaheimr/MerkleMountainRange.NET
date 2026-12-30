@@ -10,14 +10,15 @@ namespace Vanaheimr.Mmr.Cli
     {
         public static async Task<int> RunAsync(string[] args)
         {
-            if (args.Length == 0) { PrintUsage(); return 2; }
-            return args[0] switch
+            var (subCmd, subArgs) = Program.ExtractCommand(args);
+            if (subCmd is null) { PrintUsage(); return 2; }
+            return subCmd switch
             {
-                "create"      => await CreateAsync(args[1..]).ConfigureAwait(false),
-                "renew-ts"    => await RenewTsAsync(args[1..]).ConfigureAwait(false),
-                "renew-hash"  => await RenewHashAsync(args[1..]).ConfigureAwait(false),
-                "verify"      => Verify(args[1..]),
-                _             => UnknownSub(args[0]),
+                "create"      => await CreateAsync(subArgs).ConfigureAwait(false),
+                "renew-ts"    => await RenewTsAsync(subArgs).ConfigureAwait(false),
+                "renew-hash"  => await RenewHashAsync(subArgs).ConfigureAwait(false),
+                "verify"      => Verify(subArgs),
+                _             => UnknownSub(subCmd),
             };
         }
 
@@ -55,7 +56,7 @@ namespace Vanaheimr.Mmr.Cli
             {
                 if (tsaUrl is null) { Console.Error.WriteLine("Snapshot has no embedded RFC 3161 token; pass --tsa URL."); return 2; }
                 using var tsa = new Rfc3161TimestampClient(new Uri(tsaUrl));
-                byte[] canonical = signed.Record.ToCanonicalBytes();
+                byte[] canonical = signed.RawRecordBytes;
                 er = await EvidenceRecord.CreateAsync(canonical, tsa, hashAlg).ConfigureAwait(false);
                 log_.LogInformation("Requested fresh RFC 3161 token from TSA.");
             }
@@ -97,7 +98,7 @@ namespace Vanaheimr.Mmr.Cli
             var hashAlg = ParseHash(hashName);
             var er      = EvidenceRecord.ReadFromFile(erPath);
             var signed  = SignedSnapshot.ReadFromFile(dataPath);
-            byte[] originalData = signed.Record.ToCanonicalBytes();
+            byte[] originalData = signed.RawRecordBytes;
 
             using var tsa = new Rfc3161TimestampClient(new Uri(tsaUrl));
             var renewed = await er.RenewHashAlgorithmAsync(originalData, hashAlg, tsa).ConfigureAwait(false);
@@ -119,7 +120,7 @@ namespace Vanaheimr.Mmr.Cli
 
             var er = EvidenceRecord.ReadFromFile(erPath);
             var signed = SignedSnapshot.ReadFromFile(dataPath);
-            byte[] originalData = signed.Record.ToCanonicalBytes();
+            byte[] originalData = signed.RawRecordBytes;
 
             var tsaTrust = tsaTrustPath is null ? null : Rfc3161TimestampClient.LoadTrustAnchorsFromPem(tsaTrustPath);
             bool ok;

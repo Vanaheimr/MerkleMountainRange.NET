@@ -10,7 +10,7 @@ namespace Vanaheimr.Mmr.Cli
 
             bool json = CliArgs.HasFlag(args, "--json");
 
-            using var log = SecureLog.Open(dir);
+            using var log = SecureLog.OpenReadOnly(dir);
             var snap = log.CurrentSnapshot();
 
             if (json)

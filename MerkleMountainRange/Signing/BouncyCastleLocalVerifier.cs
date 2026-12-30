@@ -26,14 +26,22 @@ namespace Vanaheimr.Mmr.Signing
             => BouncyCastleLocalSigner.Verify(_algorithm, _publicKey, data, signature);
 
         public static BouncyCastleLocalVerifier LoadFromPem(string pemPath)
-        {
-            using var sr = new StreamReader(pemPath);
-            var pemReader = new PemReader(sr);
-            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException($"No PEM in {pemPath}.");
-            if (pemObj.Type != "PUBLIC KEY")
-                throw new InvalidDataException($"Expected PUBLIC KEY in {pemPath}, got {pemObj.Type}.");
+            => FromPem(File.ReadAllText(pemPath));
 
-            var key = PublicKeyFactory.CreateKey(pemObj.Content);
+        internal static BouncyCastleLocalVerifier FromPem(string pem)
+        {
+            using var sr = new StringReader(pem);
+            var pemReader = new PemReader(sr);
+            var pemObj    = pemReader.ReadPemObject() ?? throw new InvalidDataException("No PEM object found.");
+            if (pemObj.Type != "PUBLIC KEY")
+                throw new InvalidDataException($"Expected PUBLIC KEY PEM, got {pemObj.Type}.");
+
+            return FromSpkiDer(pemObj.Content);
+        }
+
+        public static BouncyCastleLocalVerifier FromSpkiDer(ReadOnlySpan<byte> spkiDer)
+        {
+            var key = PublicKeyFactory.CreateKey(spkiDer.ToArray());
             var alg = BouncyCastleLocalSigner.DetectAlgorithm(key);
             return new BouncyCastleLocalVerifier(key, alg);
         }

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Vanaheimr.Mmr.Signing;
 
@@ -23,9 +24,12 @@ namespace Vanaheimr.Mmr.Cli
             string  signerId   = CliArgs.GetOption(args, "--signer-id") ?? Environment.MachineName;
             string? algName    = CliArgs.GetOption(args, "--algorithm");
             string? tsaUrl     = CliArgs.GetOption(args, "--tsa");
+            string? tsaHashStr = CliArgs.GetOption(args, "--tsa-hash");
             string  outPath    = CliArgs.GetOption(args, "--out") ?? Path.Combine(dir, "snapshot.bin");
             string? pubKey     = CliArgs.GetOption(args, "--public-key");
             var     pqcBackend = SignatureAlgorithmInfo.ParsePqcBackend(CliArgs.GetOption(args, "--pqc-backend") ?? "auto");
+
+            HashAlgorithmName? tsaHashAlg = tsaHashStr is null ? null : ParseTsaHash(tsaHashStr);
 
             bool    stdAttrs = CliArgs.HasFlag(args, "--standard-attrs");
             string? opId     = CliArgs.GetOption(args, "--operator");
@@ -34,7 +38,7 @@ namespace Vanaheimr.Mmr.Cli
             var attrs = BuildAttributes(args, stdAttrs, opId, bh);
 
             var log_ = CliLogger.Get(args, "sign");
-            using var log = SecureLog.Open(dir);
+            using var log = SecureLog.OpenReadOnly(dir);
             var snap = log.CurrentSnapshot();
             log_.LogInformation("Snapshot: size={Sz} leaves={Lc}", snap.MmrSize, snap.LeafCount);
             log_.LogInformation("Root    : {Root}", Convert.ToHexString(snap.Root));
@@ -52,7 +56,7 @@ namespace Vanaheimr.Mmr.Cli
 
             try
             {
-                var snapshotSigner = new SnapshotSigner(signer, tsa);
+                var snapshotSigner = new SnapshotSigner(signer, tsa, tsaHashAlg);
                 var signed = await snapshotSigner.SignAsync(snap, signerId, attrs).ConfigureAwait(false);
                 signed.WriteToFile(outPath);
                 log_.LogInformation("Wrote signed snapshot to {Path} ({Bytes} bytes)",
@@ -93,6 +97,17 @@ namespace Vanaheimr.Mmr.Cli
             }
             return dict.Count == 0 ? null : dict;
         }
+
+        private static HashAlgorithmName ParseTsaHash(string name) => name.ToLowerInvariant() switch
+        {
+            "sha256" or "sha-256"   => HashAlgorithmName.SHA256,
+            "sha384" or "sha-384"   => HashAlgorithmName.SHA384,
+            "sha512" or "sha-512"   => HashAlgorithmName.SHA512,
+            "sha3-256" or "sha3256" => HashAlgorithmName.SHA3_256,
+            "sha3-384" or "sha3384" => HashAlgorithmName.SHA3_384,
+            "sha3-512" or "sha3512" => HashAlgorithmName.SHA3_512,
+            _ => throw new ArgumentException($"Unsupported TSA hash algorithm: {name}"),
+        };
     }
 
 }

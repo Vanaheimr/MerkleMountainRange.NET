@@ -33,9 +33,20 @@ namespace Vanaheimr.Mmr
         private readonly string                 _producersIdxPath;
         private readonly int                    _maxReplayEntries;
         private readonly ILogger?               _logger;
+        private readonly bool                   _readOnly;
         private          ReplayProtectionStore? _replay;
+        private          bool                   _disposed;
 
-        public bool VerifyInternalConsistency() => _mmr.VerifyInternalConsistency();
+        public bool IsReadOnly => _readOnly;
+
+        public bool VerifyInternalConsistency()
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.VerifyInternalConsistency();
+            }
+        }
 
         public static SecureLog Open(
             string         directory,
@@ -45,170 +56,227 @@ namespace Vanaheimr.Mmr
             int            maxReplayEntries = 0,
             ILogger?       logger           = null)
         {
+            ArgumentNullException.ThrowIfNull(directory);
             if (maxReplayEntries < 0)
                 throw new ArgumentOutOfRangeException(nameof(maxReplayEntries), "maxReplayEntries must be >= 0.");
 
             Directory.CreateDirectory(directory);
 
             var actualHasher = hasher ?? new Sha256MmrHasher();
-            var store        = FileMmrStore.Open(
-                Path.Combine(directory, "mmr.dat"),
-                actualHasher.HashSize);
-
-            FileStream logStream = new(
-                Path.Combine(directory, "log.dat"),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            FileStream idxStream = new(
-                Path.Combine(directory, "log.idx"),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-
-            FrameFormat actualFormat;
-            long        firstFrameOffset;
+            FileMmrStore? store     = null;
+            FileStream?   logStream = null;
+            FileStream?   idxStream = null;
 
             try
             {
-                (actualFormat, firstFrameOffset) = InitOrDetectFormat(logStream, frameFormat);
-            }
-            catch
-            {
-                logStream.Dispose();
-                idxStream.Dispose();
-                store.Dispose();
-                throw;
-            }
+                store = FileMmrStore.Open(
+                    Path.Combine(directory, "mmr.dat"),
+                    actualHasher.HashSize);
 
-            string producersIdxPath = Path.Combine(directory, "producers.idx");
+                logStream = new FileStream(
+                    Path.Combine(directory, "log.dat"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
 
-            // 3-file power-loss recovery across log.dat, log.idx, mmr.dat (+ producers.idx)
-            long mmrLeafCount = MmrPosition.SizeToLeafCount(store.Size);
-            long idxBytes     = idxStream.Length;
-            long idxRemainder = idxBytes % 8;
-            if (idxRemainder != 0)
-            {
-                long aligned = idxBytes - idxRemainder;
-                logger?.LogWarning(
-                    "SecureLog recovery ({Dir}): truncating partial log.idx tail from {Old} to {New} bytes.",
-                    directory, idxBytes, aligned);
-                idxStream.SetLength(aligned);
-                idxStream.Flush(true);
-                idxBytes = aligned;
-            }
+                idxStream = new FileStream(
+                    Path.Combine(directory, "log.idx"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
 
-            long idxLeafCount    = idxBytes / 8;
-            long consistentCount = Math.Min(mmrLeafCount, idxLeafCount);
+                var (actualFormat, firstFrameOffset) = InitOrDetectFormat(logStream, frameFormat, readOnly: false, logger, directory);
 
-            // If power loss persisted log.idx/mmr.dat before log.dat was flushed
-            // (offset of the last entry points past log.dat EOF), roll back step by step.
-            // Tampered length fields inside existing frames are left untouched so tampering
-            // is still detected during verification.
-            Span<byte> offsetBuf = stackalloc byte[8];
-            while (consistentCount > 0)
-            {
-                idxStream.Position = (consistentCount - 1) * 8;
-                idxStream.ReadExactly(offsetBuf);
-                long lastOffset = BinaryPrimitives.ReadInt64BigEndian(offsetBuf);
-                if (lastOffset >= firstFrameOffset && lastOffset <= logStream.Length - actualFormat.HeaderSize)
-                    break;
+                string producersIdxPath = Path.Combine(directory, "producers.idx");
 
-                logger?.LogWarning(
-                    "SecureLog recovery ({Dir}): rolling back uncommitted entry {Index} (offset {Offset} beyond log.dat length {Len}).",
-                    directory, consistentCount - 1, lastOffset, logStream.Length);
-                consistentCount--;
-            }
+                // 3-file power-loss recovery across log.dat, log.idx, mmr.dat (+ producers.idx)
+                long mmrLeafCount = MmrPosition.SizeToLeafCount(store.Size);
+                long idxBytes     = idxStream.Length;
+                long idxRemainder = idxBytes % 8;
+                if (idxRemainder != 0)
+                {
+                    long aligned = idxBytes - idxRemainder;
+                    logger?.LogWarning(
+                        "SecureLog recovery ({Dir}): truncating partial log.idx tail from {Old} to {New} bytes.",
+                        directory, idxBytes, aligned);
+                    idxStream.SetLength(aligned);
+                    idxStream.Flush(true);
+                    idxBytes = aligned;
+                }
 
-            bool rolledBack = consistentCount < mmrLeafCount || consistentCount < idxLeafCount;
+                long idxLeafCount    = idxBytes / 8;
+                long consistentCount = Math.Min(mmrLeafCount, idxLeafCount);
 
-            if (consistentCount < mmrLeafCount)
-            {
-                long targetMmrSize = MmrPosition.LeafCountToSize(consistentCount);
-                logger?.LogWarning(
-                    "SecureLog recovery ({Dir}): truncating mmr.dat from {OldLeaves} leaves ({OldSize} nodes) to {NewLeaves} leaves ({NewSize} nodes).",
-                    directory, mmrLeafCount, store.Size, consistentCount, targetMmrSize);
-                store.Truncate(targetMmrSize);
-            }
+                // Full-frame validation loop (SPEC §3.5):
+                // Validate offset, header, AND full payload length with checked arithmetic.
+                Span<byte> offsetBuf = stackalloc byte[8];
+                int        headerSize = actualFormat.HeaderSize;
+                Span<byte> hdr = headerSize <= 64 ? stackalloc byte[headerSize] : new byte[headerSize];
+                long       expectedLogEnd = firstFrameOffset;
 
-            long expectedIdxLen = consistentCount * 8;
-            if (idxStream.Length != expectedIdxLen)
-            {
-                logger?.LogWarning(
-                    "SecureLog recovery ({Dir}): truncating log.idx from {Old} to {New} bytes.",
-                    directory, idxStream.Length, expectedIdxLen);
-                idxStream.SetLength(expectedIdxLen);
-                idxStream.Flush(true);
-            }
+                while (consistentCount > 0)
+                {
+                    idxStream.Position = (consistentCount - 1) * 8;
+                    idxStream.ReadExactly(offsetBuf);
+                    long lastOffset = BinaryPrimitives.ReadInt64BigEndian(offsetBuf);
 
-            // Truncate uncommitted trailing bytes in log.dat past the last indexed frame
-            if (consistentCount == 0)
-            {
-                if (logStream.Length > firstFrameOffset)
+                    bool frameComplete = false;
+                    if (lastOffset >= firstFrameOffset && lastOffset <= logStream.Length - headerSize)
+                    {
+                        logStream.Position = lastOffset;
+                        logStream.ReadExactly(hdr);
+                        try
+                        {
+                            actualFormat.DecodeHeader(hdr, out _, out int lastPayloadLen);
+                            if (lastPayloadLen >= 0)
+                            {
+                                long frameEnd = checked(lastOffset + headerSize + lastPayloadLen);
+                                if (frameEnd <= logStream.Length)
+                                {
+                                    expectedLogEnd = frameEnd;
+                                    frameComplete  = true;
+                                }
+                            }
+                        }
+                        catch (InvalidDataException)
+                        {
+                            frameComplete = false;
+                        }
+                        catch (OverflowException)
+                        {
+                            frameComplete = false;
+                        }
+                    }
+
+                    if (frameComplete)
+                        break;
+
+                    logger?.LogWarning(
+                        "SecureLog recovery ({Dir}): rolling back uncommitted/truncated entry {Index} (offset {Offset}, log.dat length {Len}).",
+                        directory, consistentCount - 1, lastOffset, logStream.Length);
+                    consistentCount--;
+                }
+
+                if (consistentCount == 0)
+                    expectedLogEnd = firstFrameOffset;
+
+                bool rolledBack = consistentCount < mmrLeafCount || consistentCount < idxLeafCount;
+
+                if (consistentCount < mmrLeafCount)
+                {
+                    long targetMmrSize = MmrPosition.LeafCountToSize(consistentCount);
+                    logger?.LogWarning(
+                        "SecureLog recovery ({Dir}): truncating mmr.dat from {OldLeaves} leaves ({OldSize} nodes) to {NewLeaves} leaves ({NewSize} nodes).",
+                        directory, mmrLeafCount, store.Size, consistentCount, targetMmrSize);
+                    store.Truncate(targetMmrSize);
+                }
+
+                long expectedIdxLen = consistentCount * 8;
+                if (idxStream.Length != expectedIdxLen)
+                {
+                    logger?.LogWarning(
+                        "SecureLog recovery ({Dir}): truncating log.idx from {Old} to {New} bytes.",
+                        directory, idxStream.Length, expectedIdxLen);
+                    idxStream.SetLength(expectedIdxLen);
+                    idxStream.Flush(true);
+                }
+
+                if (logStream.Length > expectedLogEnd)
                 {
                     logger?.LogWarning(
                         "SecureLog recovery ({Dir}): truncating uncommitted log.dat tail from {Old} to {New} bytes.",
-                        directory, logStream.Length, firstFrameOffset);
-                    logStream.SetLength(firstFrameOffset);
+                        directory, logStream.Length, expectedLogEnd);
+                    logStream.SetLength(expectedLogEnd);
                     logStream.Flush(true);
                 }
-            }
-            else
-            {
-                idxStream.Position = (consistentCount - 1) * 8;
-                idxStream.ReadExactly(offsetBuf);
-                long lastOffset = BinaryPrimitives.ReadInt64BigEndian(offsetBuf);
-                int  headerSize = actualFormat.HeaderSize;
-                if (lastOffset >= firstFrameOffset && lastOffset <= logStream.Length - headerSize)
+
+                // If replay sidecar exists and leaves were rolled back, prune orphaned entries
+                if (rolledBack && File.Exists(producersIdxPath))
                 {
-                    Span<byte> hdr = headerSize <= 64 ? stackalloc byte[headerSize] : new byte[headerSize];
-                    logStream.Position = lastOffset;
-                    logStream.ReadExactly(hdr);
-                    actualFormat.DecodeHeader(hdr, out _, out int lastPayloadLen);
-                    if (lastPayloadLen >= 0)
-                    {
-                        long expectedLogEnd = lastOffset + headerSize + lastPayloadLen;
-                        if (expectedLogEnd < logStream.Length)
-                        {
-                            logger?.LogWarning(
-                                "SecureLog recovery ({Dir}): truncating uncommitted log.dat tail from {Old} to {New} bytes.",
-                                directory, logStream.Length, expectedLogEnd);
-                            logStream.SetLength(expectedLogEnd);
-                            logStream.Flush(true);
-                        }
-                    }
+                    using var replayCleanup = ReplayProtectionStore.Open(producersIdxPath, maxReplayEntries, logger);
+                    replayCleanup.PruneLeafIndicesAtOrAbove(consistentCount);
                 }
-            }
 
-            // If replay sidecar exists and leaves were rolled back, prune orphaned entries
-            if (rolledBack && File.Exists(producersIdxPath))
+                var mmr = new MerkleMountainRange(store, actualHasher);
+
+                return new SecureLog(
+                    logStream, idxStream, mmr, timestampSource, actualFormat, firstFrameOffset,
+                    producersIdxPath, maxReplayEntries, logger, readOnly: false);
+            }
+            catch
             {
-                using var replayCleanup = ReplayProtectionStore.Open(producersIdxPath, maxReplayEntries, logger);
-                replayCleanup.PruneLeafIndicesAtOrAbove(consistentCount);
+                idxStream?.Dispose();
+                logStream?.Dispose();
+                store?.Dispose();
+                throw;
             }
+        }
 
-            var mmr = new MerkleMountainRange(store, actualHasher);
+        /// <summary>
+        /// Opens an existing <see cref="SecureLog"/> in strictly read-only mode.
+        /// Throws <see cref="DirectoryNotFoundException"/> or <see cref="FileNotFoundException"/>
+        /// if the directory or required files do not exist, and NEVER creates or mutates files on disk.
+        /// </summary>
+        public static SecureLog OpenReadOnly(
+            string       directory,
+            IMmrHasher?  hasher      = null,
+            FrameFormat? frameFormat = null,
+            ILogger?     logger      = null)
+        {
+            ArgumentNullException.ThrowIfNull(directory);
+            if (!Directory.Exists(directory))
+                throw new DirectoryNotFoundException($"SecureLog directory '{directory}' does not exist.");
 
-            return new SecureLog(
-                logStream, idxStream, mmr, timestampSource, actualFormat, firstFrameOffset,
-                producersIdxPath, maxReplayEntries, logger);
+            var actualHasher = hasher ?? new Sha256MmrHasher();
+            FileMmrStore? store     = null;
+            FileStream?   logStream = null;
+            FileStream?   idxStream = null;
+
+            try
+            {
+                store = FileMmrStore.OpenReadOnly(
+                    Path.Combine(directory, "mmr.dat"),
+                    actualHasher.HashSize);
+
+                logStream = new FileStream(
+                    Path.Combine(directory, "log.dat"),
+                    FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+                idxStream = new FileStream(
+                    Path.Combine(directory, "log.idx"),
+                    FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+                var (actualFormat, firstFrameOffset) = InitOrDetectFormat(logStream, frameFormat, readOnly: true, logger, directory);
+                var mmr = new MerkleMountainRange(store, actualHasher);
+
+                return new SecureLog(
+                    logStream, idxStream, mmr, timestampSource: null, actualFormat, firstFrameOffset,
+                    Path.Combine(directory, "producers.idx"), maxReplayEntries: 0, logger, readOnly: true);
+            }
+            catch
+            {
+                idxStream?.Dispose();
+                logStream?.Dispose();
+                store?.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
         /// Reads or writes the log.dat preamble and returns (FrameFormat, FirstFrameOffset).
-        /// If the file is empty, writes the preamble. If the file already contains data
-        /// without a preamble (legacy), assumes DefaultFrameFormat with FirstFrameOffset = 0.
+        /// Handles partial VHRLOG01 preambles (1..15 bytes) safely without corrupting offsets.
+        /// Legacy files without a preamble remain readable as DefaultFrameFormat with FirstFrameOffset = 0.
         /// </summary>
         private static (FrameFormat Format, long FirstFrameOffset) InitOrDetectFormat(
-            FileStream logStream,
-            FrameFormat? requestedFormat)
+            FileStream   logStream,
+            FrameFormat? requestedFormat,
+            bool         readOnly,
+            ILogger?     logger,
+            string       directory)
         {
             if (logStream.Length == 0)
             {
                 var fmt = requestedFormat ?? FrameFormat.Default;
-                Span<byte> preamble = stackalloc byte[PreambleSize];
-                Magic.CopyTo(preamble[..8]);
-                preamble[8] = fmt.FormatId;
-                // [9..15] reserved -> 0
-                logStream.Position = 0;
-                logStream.Write(preamble);
-                logStream.Flush(true);
+                if (readOnly)
+                    return (fmt, 0);
+
+                WritePreamble(logStream, fmt);
                 return (fmt, PreambleSize);
             }
 
@@ -216,7 +284,8 @@ namespace Vanaheimr.Mmr
             logStream.Position = 0;
             int read = logStream.Read(peek);
 
-            if (read >= 8 && peek[..8].SequenceEqual(Magic))
+            // Complete 16-byte VHRLOG01 preamble
+            if (read == PreambleSize && peek[..8].SequenceEqual(Magic))
             {
                 byte formatId  = peek[8];
                 var fileFormat = FrameFormat.ById(formatId);
@@ -227,11 +296,55 @@ namespace Vanaheimr.Mmr
                 return (fileFormat, PreambleSize);
             }
 
+            // Partial VHRLOG01 preamble (8..15 bytes starting with "VHRLOG01", or 1..7 byte prefix of "VHRLOG01")
+            bool isPartialPreamble =
+                (read >= 8 && read < PreambleSize && peek[..8].SequenceEqual(Magic)) ||
+                (read > 0  && read < 8 && peek[..read].SequenceEqual(Magic[..read]));
+
+            if (isPartialPreamble)
+            {
+                if (readOnly)
+                    throw new InvalidDataException(
+                        $"Truncated VHRLOG01 preamble in log.dat ({read} bytes, expected {PreambleSize}).");
+
+                FrameFormat fmt;
+                if (read >= 9 && FrameFormat.TryGetById(peek[8], out var detected) && detected is not null)
+                {
+                    if (requestedFormat is not null && requestedFormat.FormatId != detected.FormatId)
+                        throw new InvalidOperationException(
+                            $"Requested frame format {requestedFormat.Name} (id {requestedFormat.FormatId}) " +
+                            $"does not match partial preamble format id {detected.FormatId}.");
+                    fmt = detected;
+                }
+                else
+                {
+                    fmt = requestedFormat ?? FrameFormat.Default;
+                }
+
+                logger?.LogWarning(
+                    "SecureLog recovery ({Dir}): rewriting truncated VHRLOG01 preamble ({Read} bytes -> {Expected} bytes).",
+                    directory, read, PreambleSize);
+                WritePreamble(logStream, fmt);
+                return (fmt, PreambleSize);
+            }
+
             // Legacy: no magic preamble present, assume DefaultFrameFormat
             if (requestedFormat is not null && requestedFormat.FormatId != DefaultFrameFormat.Id)
                 throw new InvalidOperationException(
                     "Legacy log.dat without preamble detected; only DefaultFrameFormat is supported here.");
             return (FrameFormat.Default, 0);
+        }
+
+        private static void WritePreamble(FileStream logStream, FrameFormat fmt)
+        {
+            Span<byte> preamble = stackalloc byte[PreambleSize];
+            Magic.CopyTo(preamble[..8]);
+            preamble[8] = fmt.FormatId;
+            // [9..15] reserved -> 0
+            logStream.Position = 0;
+            logStream.Write(preamble);
+            logStream.SetLength(PreambleSize);
+            logStream.Flush(true);
         }
 
         private SecureLog(
@@ -243,7 +356,8 @@ namespace Vanaheimr.Mmr
             long                  firstFrameOffset,
             string                producersIdxPath,
             int                   maxReplayEntries,
-            ILogger?              logger)
+            ILogger?              logger,
+            bool                  readOnly)
         {
             _logStream        = logStream;
             _idxStream        = idxStream;
@@ -253,6 +367,7 @@ namespace Vanaheimr.Mmr
             _producersIdxPath = producersIdxPath;
             _maxReplayEntries = maxReplayEntries;
             _logger           = logger;
+            _readOnly         = readOnly;
             _timestampSource  = timestampSource ??
                 (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L);
         }
@@ -261,15 +376,17 @@ namespace Vanaheimr.Mmr
         public long       MmrSize       => _mmr.Size;
         public IMmrHasher Hasher        => _mmr.Hasher;
         public FrameFormat FrameFormat  => _frameFormat;
-        public long       LogFileLength { get { lock (_lock) return _logStream.Length; } }
+        public long       LogFileLength { get { lock (_lock) { ObjectDisposedException.ThrowIf(_disposed, this); return _logStream.Length; } } }
 
         public AppendResult Append(string text, AppendOptions? options = null)
             => Append(Encoding.UTF8.GetBytes(text), options);
 
         public AppendResult Append(ReadOnlySpan<byte> payload, AppendOptions? options = null)
         {
+            EnsureWritable();
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 var existing = TryFindReplayed(options);
                 if (existing is { } e) return e;
 
@@ -284,8 +401,10 @@ namespace Vanaheimr.Mmr
         /// <summary>Appends without flushing; caller must invoke <see cref="Flush"/>.</summary>
         public AppendResult AppendNoFlush(ReadOnlySpan<byte> payload, AppendOptions? options = null)
         {
+            EnsureWritable();
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 var existing = TryFindReplayed(options);
                 if (existing is { } e) return e;
 
@@ -309,9 +428,11 @@ namespace Vanaheimr.Mmr
         public IReadOnlyList<AppendResult> AppendBatch(
             IEnumerable<(byte[] payload, AppendOptions? options)> entries)
         {
+            EnsureWritable();
             var results = new List<AppendResult>();
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 foreach (var (payload, options) in entries)
                 {
                     var existing = TryFindReplayed(options);
@@ -332,7 +453,18 @@ namespace Vanaheimr.Mmr
 
         public void Flush()
         {
-            lock (_lock) { FlushUnsafe(); }
+            EnsureWritable();
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                FlushUnsafe();
+            }
+        }
+
+        private void EnsureWritable()
+        {
+            if (_readOnly)
+                throw new InvalidOperationException("SecureLog was opened in read-only mode.");
         }
 
         private AppendResult? TryFindReplayed(AppendOptions? options)
@@ -409,6 +541,7 @@ namespace Vanaheimr.Mmr
         {
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 if (index < 0 || index >= _mmr.LeafCount)
                     throw new ArgumentOutOfRangeException(nameof(index));
 
@@ -451,6 +584,7 @@ namespace Vanaheimr.Mmr
         {
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 LogEntry entry;
                 try
                 {
@@ -477,17 +611,64 @@ namespace Vanaheimr.Mmr
             }
         }
 
-        public MmrInclusionProof   CreateInclusionProof(long index)     => _mmr.CreateInclusionProof(index);
-        public MmrConsistencyProof CreateConsistencyProof(long oldSize) => _mmr.CreateConsistencyProof(oldSize);
-        public byte[]              ComputeRoot()                        => _mmr.ComputeRoot();
-        public Snapshot            CurrentSnapshot()                    => new(_mmr.Size, _mmr.LeafCount, _mmr.ComputeRoot());
+        public MmrInclusionProof CreateInclusionProof(long index)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.CreateInclusionProof(index);
+            }
+        }
+
+        public MmrConsistencyProof CreateConsistencyProof(long oldSize)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.CreateConsistencyProof(oldSize);
+            }
+        }
+
+        public byte[] ComputeRoot()
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _mmr.ComputeRoot();
+            }
+        }
+
+        public Snapshot CurrentSnapshot()
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return new(_mmr.Size, _mmr.LeafCount, _mmr.ComputeRoot());
+            }
+        }
 
         public void Dispose()
         {
-            _replay?.Dispose();
-            _mmr.Dispose();
-            _logStream.Dispose();
-            _idxStream.Dispose();
+            lock (_lock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+
+                Exception? firstEx = null;
+                DisposeQuietly(_replay,    ref firstEx);
+                DisposeQuietly(_mmr,       ref firstEx);
+                DisposeQuietly(_logStream, ref firstEx);
+                DisposeQuietly(_idxStream, ref firstEx);
+                if (firstEx is not null)
+                    throw firstEx;
+            }
+        }
+
+        private static void DisposeQuietly(IDisposable? resource, ref Exception? firstEx)
+        {
+            if (resource is null) return;
+            try   { resource.Dispose(); }
+            catch (Exception ex) { firstEx ??= ex; }
         }
     }
 

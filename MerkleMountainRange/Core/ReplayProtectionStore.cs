@@ -18,12 +18,14 @@ namespace Vanaheimr.Mmr
     /// </summary>
     public sealed class ReplayProtectionStore : IDisposable
     {
-        private readonly FileStream                        _stream;
+        private readonly string                            _path;
+        private          FileStream                        _stream;
         private readonly Dictionary<(string, long), long>  _map            = new();
         private readonly Queue<(string, long)>             _evictionOrder  = new();
         private readonly Lock                              _lock           = new();
         private readonly int                               _maxEntries;
         private readonly ILogger?                          _logger;
+        private          bool                              _disposed;
         private const int MaxProducerIdLen = 1024;
 
         public static ReplayProtectionStore Open(string path, int maxEntries = 0, ILogger? logger = null)
@@ -34,7 +36,7 @@ namespace Vanaheimr.Mmr
             var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
             try
             {
-                return new ReplayProtectionStore(fs, maxEntries, logger);
+                return new ReplayProtectionStore(path, fs, maxEntries, logger);
             }
             catch
             {
@@ -43,8 +45,9 @@ namespace Vanaheimr.Mmr
             }
         }
 
-        private ReplayProtectionStore(FileStream stream, int maxEntries, ILogger? logger)
+        private ReplayProtectionStore(string path, FileStream stream, int maxEntries, ILogger? logger)
         {
+            _path       = path;
             _stream     = stream;
             _maxEntries = maxEntries;
             _logger     = logger;
@@ -55,7 +58,7 @@ namespace Vanaheimr.Mmr
 
         public int Count
         {
-            get { lock (_lock) return _map.Count; }
+            get { lock (_lock) { ObjectDisposedException.ThrowIf(_disposed, this); return _map.Count; } }
         }
 
         /// <summary>Returns true if this producer sequence has already been recorded.</summary>
@@ -63,6 +66,7 @@ namespace Vanaheimr.Mmr
         {
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 return _map.TryGetValue((producerId, producerSeq), out leafIndex);
             }
         }
@@ -72,11 +76,12 @@ namespace Vanaheimr.Mmr
         {
             ArgumentNullException.ThrowIfNull(producerId);
             var idBytes = Encoding.UTF8.GetBytes(producerId);
-            if (idBytes.Length > MaxProducerIdLen)
-                throw new ArgumentException($"producerId too long ({idBytes.Length} > {MaxProducerIdLen}).");
+            if (idBytes.Length == 0 || idBytes.Length > MaxProducerIdLen)
+                throw new ArgumentException($"producerId length must be in 1..{MaxProducerIdLen} bytes (got {idBytes.Length}).", nameof(producerId));
 
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 var key = (producerId, producerSeq);
                 if (_map.ContainsKey(key))
                     return; // already known, idempotent
@@ -92,7 +97,7 @@ namespace Vanaheimr.Mmr
 
         /// <summary>
         /// Removes all entries whose <c>leafIndex &gt;= validLeafCount</c> after power-loss recovery
-        /// and rewrites the file compactly. Returns the number of removed entries.
+        /// and rewrites the file compactly via atomic temp-file replacement. Returns the number of removed entries.
         /// </summary>
         public int PruneLeafIndicesAtOrAbove(long validLeafCount)
         {
@@ -101,6 +106,7 @@ namespace Vanaheimr.Mmr
 
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 int removed = 0;
                 var kept = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
 
@@ -154,13 +160,14 @@ namespace Vanaheimr.Mmr
         }
 
         /// <summary>
-        /// Rewrites the sidecar file compactly so only entries currently in the active window
-        /// remain on disk (prevents unbounded file growth when <see cref="MaxEntries"/> &gt; 0).
+        /// Rewrites the sidecar file compactly via atomic temp-file replacement so only entries
+        /// currently in the active window remain on disk (prevents unbounded file growth when <see cref="MaxEntries"/> &gt; 0).
         /// </summary>
         public void Compact()
         {
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 var entries = new List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)>(_map.Count);
                 if (_maxEntries > 0)
                 {
@@ -195,14 +202,30 @@ namespace Vanaheimr.Mmr
 
         private void RewriteFileUnsafe(List<((string ProducerId, long ProducerSeq) Key, long LeafIndex)> entries)
         {
-            _stream.Position = 0;
-            _stream.SetLength(0);
-            foreach (var ((pid, seq), leafIdx) in entries)
+            string tmpPath = _path + ".tmp";
+
+            using (var tmpStream = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                byte[] idBytes = Encoding.UTF8.GetBytes(pid);
-                _stream.Write(EncodeRecord(idBytes, seq, leafIdx));
+                foreach (var ((pid, seq), leafIdx) in entries)
+                {
+                    byte[] idBytes = Encoding.UTF8.GetBytes(pid);
+                    tmpStream.Write(EncodeRecord(idBytes, seq, leafIdx));
+                }
+                tmpStream.Flush(true);
             }
-            _stream.Flush(true);
+
+            // Release current handle before atomic replacement (required on Windows),
+            // then reopen so subsequent appends continue seamlessly.
+            _stream.Dispose();
+            try
+            {
+                File.Move(tmpPath, _path, overwrite: true);
+            }
+            finally
+            {
+                _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+                _stream.Position = _stream.Length;
+            }
         }
 
         private static byte[] EncodeRecord(byte[] idBytes, long producerSeq, long leafIndex)
@@ -232,7 +255,7 @@ namespace Vanaheimr.Mmr
                     return;
                 }
                 int idLen = BinaryPrimitives.ReadUInt16BigEndian(lenBuf);
-                if (idLen > MaxProducerIdLen)
+                if (idLen == 0 || idLen > MaxProducerIdLen)
                 {
                     Truncate(recordStartPos);
                     return;
@@ -287,7 +310,15 @@ namespace Vanaheimr.Mmr
                 oldLen, validEndPos);
         }
 
-        public void Dispose() => _stream.Dispose();
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _stream.Dispose();
+            }
+        }
     }
 
 }

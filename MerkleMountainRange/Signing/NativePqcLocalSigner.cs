@@ -72,6 +72,16 @@ namespace Vanaheimr.Mmr.Signing
             throw new InvalidOperationException("Signer has no initialized key.");
         }
 
+        public byte[] ExportPkcs8PrivateKey()
+            => _mlDsa is not null  ? _mlDsa.ExportPkcs8PrivateKey()
+             : _slhDsa is not null ? _slhDsa.ExportPkcs8PrivateKey()
+             : throw new InvalidOperationException("Signer has no initialized key.");
+
+        public byte[] ExportSubjectPublicKeyInfo()
+            => _mlDsa is not null  ? _mlDsa.ExportSubjectPublicKeyInfo()
+             : _slhDsa is not null ? _slhDsa.ExportSubjectPublicKeyInfo()
+             : throw new InvalidOperationException("Signer has no initialized key.");
+
         public string ExportPrivateKeyPem()
             => _mlDsa is not null  ? _mlDsa.ExportPkcs8PrivateKeyPem()
              : _slhDsa is not null ? _slhDsa.ExportPkcs8PrivateKeyPem()
@@ -81,6 +91,70 @@ namespace Vanaheimr.Mmr.Signing
             => _mlDsa is not null  ? _mlDsa.ExportSubjectPublicKeyInfoPem()
              : _slhDsa is not null ? _slhDsa.ExportSubjectPublicKeyInfoPem()
              : throw new InvalidOperationException("Signer has no initialized key.");
+
+        public static NativePqcLocalSigner FromPkcs8Der(
+            ReadOnlySpan<byte>  pkcs8Der,
+            SignatureAlgorithm? expectedAlgorithm = null,
+            byte[]?             certDer           = null)
+        {
+            if (expectedAlgorithm is { } alg)
+            {
+                if (SignatureAlgorithmInfo.IsMlDsa(alg))
+                {
+                    if (!MLDsa.IsSupported)
+                        throw new PlatformNotSupportedException($"Native .NET MLDsa is not supported on this platform ({alg}).");
+                    var key = MLDsa.ImportPkcs8PrivateKey(pkcs8Der);
+                    try
+                    {
+                        if (FromMlDsaAlgorithm(key.Algorithm) != alg)
+                            throw new InvalidDataException($"PKCS#8 key algorithm {key.Algorithm.Name} does not match expected {alg}.");
+                        return new NativePqcLocalSigner(key, certDer);
+                    }
+                    catch
+                    {
+                        key.Dispose();
+                        throw;
+                    }
+                }
+
+                if (SignatureAlgorithmInfo.IsSlhDsa(alg))
+                {
+                    if (!SlhDsa.IsSupported)
+                        throw new PlatformNotSupportedException($"Native .NET SlhDsa is not supported on this platform ({alg}).");
+                    var key = SlhDsa.ImportPkcs8PrivateKey(pkcs8Der);
+                    try
+                    {
+                        if (FromSlhDsaAlgorithm(key.Algorithm) != alg)
+                            throw new InvalidDataException($"PKCS#8 key algorithm {key.Algorithm.Name} does not match expected {alg}.");
+                        return new NativePqcLocalSigner(key, certDer);
+                    }
+                    catch
+                    {
+                        key.Dispose();
+                        throw;
+                    }
+                }
+
+                throw new ArgumentException($"{alg} is not a PQC algorithm.", nameof(expectedAlgorithm));
+            }
+
+            if (MLDsa.IsSupported)
+            {
+                try { return new NativePqcLocalSigner(MLDsa.ImportPkcs8PrivateKey(pkcs8Der), certDer); }
+                catch (CryptographicException) { /* try SLH-DSA */ }
+            }
+
+            if (SlhDsa.IsSupported)
+            {
+                try { return new NativePqcLocalSigner(SlhDsa.ImportPkcs8PrivateKey(pkcs8Der), certDer); }
+                catch (CryptographicException) { /* not SLH-DSA */ }
+            }
+
+            if (!MLDsa.IsSupported && !SlhDsa.IsSupported)
+                throw new PlatformNotSupportedException("Native .NET PQC (MLDsa/SlhDsa) is not supported on this platform.");
+
+            throw new InvalidDataException("Could not import PQC private key from PKCS#8 DER.");
+        }
 
         public static NativePqcLocalSigner Generate(SignatureAlgorithm algorithm)
         {
@@ -107,8 +181,14 @@ namespace Vanaheimr.Mmr.Signing
             byte[]?             certDer           = null)
         {
             ArgumentNullException.ThrowIfNull(privatePemPath);
-            string pem = File.ReadAllText(privatePemPath);
+            return FromPem(File.ReadAllText(privatePemPath), expectedAlgorithm, certDer);
+        }
 
+        internal static NativePqcLocalSigner FromPem(
+            string              pem,
+            SignatureAlgorithm? expectedAlgorithm = null,
+            byte[]?             certDer           = null)
+        {
             if (expectedAlgorithm is { } alg)
             {
                 if (SignatureAlgorithmInfo.IsMlDsa(alg))
@@ -165,7 +245,7 @@ namespace Vanaheimr.Mmr.Signing
             if (!MLDsa.IsSupported && !SlhDsa.IsSupported)
                 throw new PlatformNotSupportedException("Native .NET PQC (MLDsa/SlhDsa) is not supported on this platform.");
 
-            throw new InvalidDataException($"Could not import PQC private key from '{privatePemPath}'.");
+            throw new InvalidDataException("Could not import PQC private key from PEM.");
         }
 
         public void Dispose()
@@ -213,6 +293,6 @@ namespace Vanaheimr.Mmr.Signing
         }
     }
 
-#pragma warning restore SYSLIB5006
+    #pragma warning restore SYSLIB5006
 
 }

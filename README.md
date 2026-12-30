@@ -63,10 +63,11 @@ Cross-implementation binary wire-format compatibility, frozen golden test vector
 
 - **[Vanaheimr/MMRConformanceTests](https://github.com/Vanaheimr/MMRConformanceTests)** [![Conformance CI](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MMRConformanceTests/actions/workflows/ci.yml)
 
-Sibling implementations tested for byte-for-byte interoperability:
+Sibling implementations & tools tested for byte-for-byte interoperability:
 
 - **TypeScript**: [Vanaheimr/MerkleMountainRange.TS](https://github.com/Vanaheimr/MerkleMountainRange.TS)
 - **Rust**: [Vanaheimr/MerkleMountainRange.RS](https://github.com/Vanaheimr/MerkleMountainRange.RS)
+- **Browser Validator WebApp**: [Vanaheimr/MMRValidator](https://github.com/Vanaheimr/MMRValidator) ([Live Demo](https://vanaheimr.github.io/MMRValidator/))
 
 
 ## Build & Run

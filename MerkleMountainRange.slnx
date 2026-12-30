@@ -1,5 +1,5 @@
 <Solution>
-  <Project Path="MMR_CLI/MMR_CLI.csproj" Id="e3577fb6-ae95-4a83-be3d-2e35f9ea44de" />
-  <Project Path="MMR_Lib/MMR_Lib.csproj" Id="67efee5e-ddda-4253-802f-668abbb4082d" />
-  <Project Path="Vanaheimr.Mmr.Tests/Vanaheimr.Mmr.Tests.csproj" />
+  <Project Path="MerkleMountainRange_CLI/MerkleMountainRange_CLI.csproj" Id="e3577fb6-ae95-4a83-be3d-2e35f9ea44de" />
+  <Project Path="MerkleMountainRange/MerkleMountainRange.csproj" Id="67efee5e-ddda-4253-802f-668abbb4082d" />
+  <Project Path="MerkleMountainRange_Tests/MerkleMountainRange_Tests.csproj" />
 </Solution>

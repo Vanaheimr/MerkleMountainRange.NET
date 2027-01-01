@@ -158,7 +158,7 @@ namespace Vanaheimr.Mmr.Tests
         }
 
         [Test, CancelAfter(30_000)]
-        public async Task Concurrent_Append_And_Read_On_FileMmrStore_Is_ThreadSafe()
+        public async Task Concurrent_Append_And_Read_On_FileMmrStore_Is_ThreadSafe(CancellationToken cancellationToken)
         {
             string dir = Path.Combine(Path.GetTempPath(), $"vmmr-conc-{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -170,13 +170,16 @@ namespace Vanaheimr.Mmr.Tests
 
                 mmr.Append("seed"u8);
 
-                using var cts = new CancellationTokenSource();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var writer = Task.Run(() =>
                 {
                     for (int i = 0; i < 300; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
                         mmr.Append(Encoding.UTF8.GetBytes($"w-{i}"));
+                    }
                     cts.Cancel();
-                });
+                }, cancellationToken);
 
                 var reader = Task.Run(() =>
                 {
@@ -186,7 +189,7 @@ namespace Vanaheimr.Mmr.Tests
                         var root  = mmr.ComputeRoot(proof.MmrSize);
                         Assert.That(MerkleMountainRange.VerifyInclusionProof(hasher, proof, root), Is.True);
                     }
-                });
+                }, cancellationToken);
 
                 await Task.WhenAll(writer, reader);
                 Assert.That(mmr.LeafCount, Is.EqualTo(301));

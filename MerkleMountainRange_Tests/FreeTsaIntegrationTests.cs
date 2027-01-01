@@ -32,12 +32,12 @@ namespace Vanaheimr.Mmr.Tests
             if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
         }
 
-        private static async Task EnsureFreeTsaReachableAsync()
+        private static async Task EnsureFreeTsaReachableAsync(CancellationToken cancellationToken)
         {
             try
             {
                 using var ping = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-                _ = await ping.GetAsync(FreeTsaUrl, HttpCompletionOption.ResponseHeadersRead);
+                _ = await ping.GetAsync(FreeTsaUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 // POST-only endpoint — accept 405/501 as reachable.
             }
             catch (Exception ex)
@@ -47,9 +47,9 @@ namespace Vanaheimr.Mmr.Tests
         }
 
         [Test, CancelAfter(60_000)]
-        public async Task Snapshot_Sign_With_FreeTSA_Verify_Locally()
+        public async Task Snapshot_Sign_With_FreeTSA_Verify_Locally(CancellationToken cancellationToken)
         {
-            await EnsureFreeTsaReachableAsync();
+            await EnsureFreeTsaReachableAsync(cancellationToken);
 
             using var log = SecureLog.Open(_dir);
             for (int i = 0; i < 25; i++) log.Append($"freetsa-{i}");
@@ -58,7 +58,7 @@ namespace Vanaheimr.Mmr.Tests
             using var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
             using var tsa    = new Rfc3161TimestampClient(new Uri(FreeTsaUrl));
             var snapshotSigner = new SnapshotSigner(signer, tsa);
-            var signed = await snapshotSigner.SignAsync(snap, "vanaheimr-itest");
+            var signed = await snapshotSigner.SignAsync(snap, "vanaheimr-itest", cancellationToken: cancellationToken);
 
             Assert.That(signed.Rfc3161Token, Is.Not.Null.And.Not.Empty);
 
@@ -77,9 +77,9 @@ namespace Vanaheimr.Mmr.Tests
         }
 
         [Test, CancelAfter(120_000)]
-        public async Task Ers_Create_Renew_Verify_Against_FreeTSA()
+        public async Task Ers_Create_Renew_Verify_Against_FreeTSA(CancellationToken cancellationToken)
         {
-            await EnsureFreeTsaReachableAsync();
+            await EnsureFreeTsaReachableAsync(cancellationToken);
 
             using var log = SecureLog.Open(_dir);
             for (int i = 0; i < 10; i++) log.Append($"ers-{i}");
@@ -88,7 +88,7 @@ namespace Vanaheimr.Mmr.Tests
             using var signer = EcdsaLocalSigner.Generate(SignatureAlgorithm.EcdsaP256Sha256);
             using var tsa    = new Rfc3161TimestampClient(new Uri(FreeTsaUrl));
             var snapshotSigner = new SnapshotSigner(signer, tsa);
-            var signed = await snapshotSigner.SignAsync(snap, "ers-itest");
+            var signed = await snapshotSigner.SignAsync(snap, "ers-itest", cancellationToken: cancellationToken);
 
             // 1) Promote ER from snapshot
             var er = EvidenceRecord.FromSignedSnapshot(signed, HashAlgorithmName.SHA256);
@@ -96,7 +96,7 @@ namespace Vanaheimr.Mmr.Tests
             Assert.That(er.Chains[0].ArchiveTimeStamps.Count, Is.EqualTo(1));
 
             // 2) Time renewal: append a second TSA token to the same chain
-            var renewed = await er.RenewTimestampAsync(tsa);
+            var renewed = await er.RenewTimestampAsync(tsa, cancellationToken);
             Assert.That(renewed.Chains[^1].ArchiveTimeStamps.Count, Is.EqualTo(2));
 
             // 3) Verify against original data
@@ -107,7 +107,7 @@ namespace Vanaheimr.Mmr.Tests
             Assert.That(details.All(d => d.Valid), Is.True);
 
             // 4) Hash-tree renewal: start a new chain with SHA-512
-            var renewed2 = await renewed.RenewHashAlgorithmAsync(originalData, HashAlgorithmName.SHA512, tsa);
+            var renewed2 = await renewed.RenewHashAlgorithmAsync(originalData, HashAlgorithmName.SHA512, tsa, cancellationToken);
             Assert.That(renewed2.Chains.Count, Is.EqualTo(2));
             bool ok2 = renewed2.Verify(originalData, out var details2);
             Assert.That(ok2, Is.True, $"hash-renewal verify failed: " +
